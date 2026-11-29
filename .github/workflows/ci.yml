@@ -4,16 +4,34 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  # release.yml 發佈前先呼叫這份
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: test（Python ${{ matrix.python-version }}）
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 是 pyproject.toml 的最低版本；3.13 確認新版也能跑
+        python-version: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.11"
-      - uses: actions/setup-node@v4
+          python-version: ${{ matrix.python-version }}
+      # tests/test_demo_page.py 用 node 跑 demo/index.html 的 citationMarkers 移植
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - run: uv sync --all-extras --locked
