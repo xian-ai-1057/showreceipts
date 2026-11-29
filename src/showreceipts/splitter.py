@@ -110,6 +110,7 @@ def _read_pdf(data: bytes, filename: str) -> list[Section]:
     try:
         from pypdf import PdfReader
         from pypdf.errors import DependencyError
+        from pypdf.generic import DictionaryObject
     except ImportError as exc:
         raise _missing_extra("PDF", "pdf") from exc
     try:
@@ -124,6 +125,11 @@ def _read_pdf(data: bytes, filename: str) -> list[Section]:
         # 損壞的 PDF 除了 PyPdfError，也常讓 pypdf 丟出 KeyError、TypeError 等內建例外。
         raise ValueError(f"{filename} is not a readable PDF: {_reason(exc)}") from None
     if not any(text.strip() for _, text in pages):
+        # 較新的 pypdf（6.21 已是如此）遇到 /Resources 不是字典的頁面只記 warning、抽出空字串；那是損壞而不是掃描檔。
+        for number, page in enumerate(reader.pages, 1):
+            resources = page.get("/Resources")
+            if resources is not None and not isinstance(resources, DictionaryObject):
+                raise ValueError(f"{filename} is not a readable PDF: page {number} /Resources is not a dictionary")
         raise ValueError(f"{filename} has no extractable text (a scanned PDF?); OCR is not supported")
     return pages
 
