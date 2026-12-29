@@ -40,25 +40,26 @@ def _bm25(question: str, passages: list[Passage]) -> list[float]:
     # 長問題一次統計全部詞頻。相同字元組成的 bigram 須計入重疊（aaa 有兩次 aa）。
     tokenize = len(terms) > 64 or any(len(t) == 2 and t[0] == t[1] for t in terms)
 
-    # 僅在這次查詢內重用相同段落的詞頻。保留查詢順序，避免改變浮點加總順序。
+    # 標題與內文由換行隔開，詞不會跨界。各自統計，讓相同內文與相同標題都能在這次查詢內重用。
     @lru_cache
     def frequencies(text: str) -> tuple[int, dict[str, int]]:
         text = text.casefold()
         if tokenize:
             tokens = _BIGRAM.findall(text)
-            counts = Counter(tokens)
-            return len(tokens), {t: counts[t] for t in terms if t in counts}
+            return len(tokens), Counter(tokens)
         words = _WORD.findall(text)
         length = sum(len(word) - 1 or 1 for word in words)
-        counts = {}
-        for term in terms:
-            if term in text:
-                count = words.count(term) if len(term) == 1 else text.count(term)
-                if count:
-                    counts[term] = count
-        return length, counts
+        return length, {t: words.count(t) if len(t) == 1 else text.count(t) for t in terms if t in text}
 
-    docs = [frequencies(f"{p.locator}\n{p.text}") for p in passages]
+    @lru_cache
+    def document(locator: str, text: str) -> tuple[int, dict[str, int]]:
+        size, body = frequencies(text)
+        extra, title = frequencies(locator)
+        # 保留查詢順序，避免改變浮點加總順序。
+        counts = {t: n for t in terms if (n := body.get(t, 0) + title.get(t, 0))}
+        return size + extra, counts
+
+    docs = [document(p.locator, p.text) for p in passages]
     size = len(docs)
     avg = sum(length for length, _ in docs) / size or 1.0
     df = Counter(t for _, counts in docs for t in counts)

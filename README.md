@@ -317,14 +317,15 @@ uv run --all-extras pytest -q     # 全部離線，模型一律用假 Generator�
 ```bash
 baseline=$(mktemp -d)
 git archive d7b224d src | tar -x -C "$baseline"
-uv run --all-extras python benchmarks/compare.py "$baseline"
+PYTHONHASHSEED=0 uv run --all-extras python benchmarks/compare.py "$baseline" --docx
 ```
 
 加上 `--quick` 可略過兩組大量引用壓力測試。完整比較在舊版上可能需要數分鐘。
 
-- 每組在計時範圍外核對兩版輸出的完整 JSON 雜湊。報表列出每次呼叫的中位毫秒數和倍率。一般案例量五輪，大量引用案例量三輪。
+- 每組在計時範圍外核對兩版輸出的完整 JSON 雜湊。報表列出每次呼叫的中位毫秒數和倍率。兩版在同一程序交替先後順序，最後一欄是修改版較快的輪數。一般案例預設十輪，可用 `--rounds` 調整，大量引用案例固定三輪。
 - `offline` 從記憶體中的文件位元組開始，涵蓋切段、選段、組裝提示詞、固定的 Generator 回覆、引用處理與 Quality Report。讀檔、模型推論、網路傳輸和結果序列化不計時。
 - `lumen` 使用原始樣本。`100x` 重複樣本 100 次，`100 varied` 另為各份標題加上不同序號。這兩組用預設 12,000 字預算。
+- `unique text` 給 1,500 筆樣本內文各加一個不同的編號，合成一份純文字文件。加上 `--docx` 會再測一份含 20 個標題、400 個內文段落的 Word 文件。
 - `offline/bulk` 模擬大量短紀錄，25,000 筆各 15 字，切段上限 16 字，預算 360,000 字。固定答案分 240 組引用 24,000 段。這是測試大量引用的極端案例，不能用來推估一般問答速度。
 
 ## 文件

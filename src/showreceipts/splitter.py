@@ -23,16 +23,15 @@ from .markers import fenced_code, gaps
 from .models import PASSAGE_LIST, Passage
 
 Section = tuple[str, str]
-Block = tuple[int, str]
 
 # 由粗到細的切點：空行（段落）、換行、句尾標點、空白。
 _BOUNDARIES = (
-    re.compile(r"(?<=\n\n)"),
-    re.compile(r"(?<=\n)"),
-    re.compile(r"(?<=[。！？；])|(?<=[.!?;][ \t])"),
-    re.compile(r"(?<=[ \t])"),
+    re.compile(r"\n(?<=\n\n)"),
+    re.compile(r"\n"),
+    re.compile(r"[。！？；]|[.!?;][ \t]"),
+    re.compile(r"[ \t]"),
 )
-_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$", re.M)
+_HEADING_RE = re.compile(r"\n {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$", re.M)
 # Word 內建標題樣式；其他工具產生的 DOCX 可能用中文樣式名稱。
 _DOCX_HEADING_RE = re.compile(r"(?:Heading|標題|标题) ?([1-9])")
 _DOCX_MAX_XML_BYTES = 50_000_000
@@ -46,11 +45,9 @@ def split(
 ) -> list[Passage]:
     if target_chars < 1:
         raise ValueError(f"target_chars must be at least 1, got {target_chars}")
-    if isinstance(document, tuple):
-        data, filename = document
-    else:
-        data, filename = None, Path(document).name
-    reader = _READERS.get(PurePath(filename).suffix.lower())
+    data, filename = document if isinstance(document, tuple) else (None, Path(document).name)
+    path = PurePath(filename)
+    reader = _READERS.get(path.suffix.lower())
     if reader is None:
         supported = ", ".join(_READERS)
         raise ValueError(f"unsupported document format for {filename!r}; supported: {supported}")
@@ -59,7 +56,7 @@ def split(
     doc_hash = hashlib.sha256(data).hexdigest()[:12]
     texts = ((loc, part) for loc, body in reader(data, filename) for part in _pack(body, target_chars))
     if source is None:
-        source = PurePath(filename).name
+        source = path.name
     return PASSAGE_LIST.validate_python(
         {"id": f"{doc_hash}:{i}", "text": text, "source": source, "locator": loc} for i, (loc, text) in enumerate(texts)
     )
@@ -83,18 +80,27 @@ def _read_text(data: bytes, filename: str) -> list[Section]:
     return [("", _decode(data, filename))]
 
 
+def _heading(path: list[str], level: int, title: str) -> str:
+    """保留上層標題，清掉同層及下層。略過空標題與跳過的層級。"""
+    path[level - 1 :] = [title] + [""] * (len(path) - level)
+    return " > ".join(filter(None, path))
+
+
 def _read_markdown(data: bytes, filename: str) -> list[Section]:
-    """以 ATX 標題（`#`～`######`）分區段；fenced code 裡的 `#` 行不算標題。"""
-    text = _decode(data, filename)
-    blocks = []
-    pos = 0
+    """ATX 標題以換行起始。文件最前面補一個換行，讓首行和其餘行用同一條規則。"""
+    text = "\n" + _decode(data, filename)
+    path, locator = [""] * 6, ""
+    sections = []
+    pos = 1
     for start, end in gaps(fenced_code(text), len(text)):
         for heading in _HEADING_RE.finditer(text, start, end):
-            blocks.append((0, text[pos : heading.start()].removesuffix("\n")))
-            blocks.append((len(heading[1]), (heading[2] or "").strip()))
+            if pos < heading.start():
+                sections.append((locator, text[pos : heading.start()]))
+            locator = _heading(path, len(heading[1]), (heading[2] or "").strip())
             pos = heading.end() + 1
-    blocks.append((0, text[pos:]))
-    return _group_by_headings(blocks, joiner="")
+    if pos < len(text):
+        sections.append((locator, text[pos:]))
+    return sections
 
 
 def _read_pdf(data: bytes, filename: str) -> list[Section]:
@@ -108,12 +114,10 @@ def _read_pdf(data: bytes, filename: str) -> list[Section]:
     try:
         reader = PdfReader(io.BytesIO(data))
         pages = [(page_locator(number), page.extract_text()) for number, page in enumerate(reader.pages, 1)]
-    except DependencyError as exc:
-        # AES 加密（Acrobat 限制列印、複製的預設）要 cryptography，pdf extra 以 pypdf[crypto] 帶進來。
-        if "cryptography" in str(exc):
-            raise _missing_extra("an AES-encrypted PDF", "pdf") from exc
-        raise ValueError(f"{filename} is not a readable PDF: {_reason(exc)}") from None
     except Exception as exc:
+        # AES 加密（Acrobat 限制列印、複製的預設）要 cryptography，pdf extra 以 pypdf[crypto] 帶進來。
+        if isinstance(exc, DependencyError) and "cryptography" in str(exc):
+            raise _missing_extra("an AES-encrypted PDF", "pdf") from exc
         # 損壞的 PDF 除了 PyPdfError，也常讓 pypdf 丟出 KeyError、TypeError 等內建例外。
         raise ValueError(f"{filename} is not a readable PDF: {_reason(exc)}") from None
     if not any(text.strip() for _, text in pages):
@@ -144,26 +148,39 @@ def _read_docx(data: bytes, filename: str) -> list[Section]:
         )
     # 壞掉的 DOCX（zip、XML、文件結構）會讓 python-docx 丟出各種例外，沒有共同的例外類別。
     try:
-        blocks = _docx_blocks(docx.Document(io.BytesIO(data)))
+        return list(_docx_sections(docx.Document(io.BytesIO(data))))
     except Exception as exc:
         raise ValueError(f"{filename} is not a readable DOCX file: {_reason(exc)}") from None
-    return _group_by_headings(blocks, joiner="\n\n")
 
 
-def _docx_blocks(document: Any) -> list[Block]:
+def _docx_sections(document: Any) -> Iterator[Section]:
     from docx.table import Table
 
-    blocks: list[Block] = []
+    path, locator = [""] * 9, ""
+    body: list[str] = []
+    levels = {}
     for block in document.iter_inner_content():
         if isinstance(block, Table):
             rows = (_docx_row_cells(row) for row in block.rows)
             level, text = 0, "\n".join(" | ".join(cells) for cells in rows if any(cells))
         else:
-            heading = _DOCX_HEADING_RE.fullmatch(getattr(block.style, "name", None) or "")
-            level, text = (int(heading.group(1)) if heading else 0), block.text.strip()
-        if text:
-            blocks.append((level, text))
-    return blocks
+            # 同一份文件中，每種段落樣式只需透過 python-docx 查一次名稱（含預設樣式）。
+            style = block._p.style
+            if style not in levels:
+                heading = _DOCX_HEADING_RE.fullmatch(getattr(block.style, "name", None) or "")
+                levels[style] = int(heading[1]) if heading else 0
+            level, text = levels[style], block.text.strip()
+        if not text:
+            continue
+        if level:
+            if body:
+                yield locator, "\n\n".join(body)
+                body.clear()
+            locator = _heading(path, level, text)
+        else:
+            body.append(text)
+    if body:
+        yield locator, "\n\n".join(body)
 
 
 def _docx_row_cells(row: Any) -> list[str]:
@@ -189,51 +206,34 @@ def _missing_extra(kind: str, extra: str) -> ImportError:
     )
 
 
-def _group_by_headings(blocks: list[Block], *, joiner: str) -> list[Section]:
-    """依序把內文（層級 0）收進目前的區段，遇到標題（層級 ≥ 1）開新區段；Locator 是從最上層到該區段的標題路徑。"""
-    sections: list[Section] = []
-    headings: list[Block] = []
-    body: list[str] = []
-    for level, text in chain(blocks, [(1, "")]):
-        if not level:
-            body.append(text)
-            continue
-        if body:
-            locator = " > ".join(title for _, title in headings if title)
-            sections.append((locator, joiner.join(body)))
-            body.clear()
-        while headings and headings[-1][0] >= level:
-            headings.pop()
-        if text:
-            headings.append((level, text))
-    return sections
-
-
 def _pack(text: str, target_chars: int) -> list[str]:
-    """依序把切點放進同一段，直到下一塊會超過 target_chars；每塊在 `_pieces` 已經不超過上限。"""
+    """逐層細分過長的區塊，只在段落確定時才複製文字。"""
     if len(text) <= target_chars:
         return [body] if (body := text.strip()) else []
-    packed, current = [], ""
-    for piece in _pieces(text, target_chars, level=0):
-        if current and len(current) + len(piece) > target_chars:
-            packed.append(current)
-            current = ""
-        current += piece
-    packed.append(current)
+    packed = []
+    start = last = 0
+    for end in _cuts(text, 0, len(text), target_chars):
+        if end - start > target_chars:
+            packed.append(text[start:last])
+            start = last
+        last = end
+    packed.append(text[start:])
     return [body for part in packed if (body := part.strip())]
 
 
-def _pieces(text: str, limit: int, level: int) -> Iterator[str]:
-    """從段落到空白逐層找切點，皆找不到才硬切。"""
+def _cuts(text: str, start: int, end: int, limit: int, level: int = 0) -> Iterator[int]:
+    """由粗到細找切點，連空白也找不到才按字數硬切。"""
     if level == len(_BOUNDARIES):
-        for i in range(0, len(text), limit):
-            yield text[i : i + limit]
+        yield from range(start + limit, end, limit)
+        yield end
         return
-    for part in _BOUNDARIES[level].split(text):
-        if len(part) > limit:
-            yield from _pieces(part, limit, level + 1)
-        elif part:
-            yield part
+    matches = _BOUNDARIES[level].finditer(text, start, end)
+    for stop in chain((m.end() for m in matches), [end]):
+        if stop - start > limit:
+            yield from _cuts(text, start, stop, limit, level + 1)
+        elif stop > start:
+            yield stop
+        start = stop
 
 
 _READERS: dict[str, Callable[[bytes, str], list[Section]]] = {

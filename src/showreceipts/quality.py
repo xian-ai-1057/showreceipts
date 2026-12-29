@@ -10,6 +10,7 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 
+from .markers import gaps
 from .models import Citation, EntityFlag, EntityKind, Passage, QualityReport
 
 SUPPORT_THRESHOLD = 0.15
@@ -123,53 +124,38 @@ def _strip(text: str, start: int, end: int) -> Span:
 def _sentence_analyzer(citations: Sequence[Citation]):
     """快取限當次報告，QualityReport 驗證時仍會為各句建立獨立物件。"""
     by_n = {c.n: c.passage for c in citations}
-
-    @lru_cache
-    def passage_grams(n: int) -> set[str]:
-        return _ngrams(by_n[n].text)
+    passage_grams = lru_cache(_ngrams)
 
     @lru_cache
     def analyze(sentence: str, spans: tuple[Span, ...]):
+        best, best_id, numbers = 0, None, []
+        overlap = 0.0
         if not spans:
             prefix = _ENUMERATORS_RE.match(sentence)
             numbers = _NUMBER_RE.findall(sentence, prefix.end() if prefix else 0)
-            return {
-                "sentence": sentence,
-                "supported": False,
-                "overlap_score": 0.0,
-                "best_match_passage_id": None,
-            }, numbers
-
-        cited = {}
-        pieces = []
-        pos = 0
-        for left, right in spans:
-            n = int(sentence[left + 1 : right - 1])
-            cited[n] = by_n[n]
-            pieces.append(sentence[pos:left])
-            pos = right
-        pieces.append(sentence[pos:])
-        content = "".join(pieces).strip()
-        grams = _ngrams(content)
-        best, best_id = 0, None
-        for n, passage in cited.items():
-            # 句子少於三字時須比對整段。短句直接找子字串可免建整段的集合。
-            if NGRAM_SIZE <= len(content) <= 32 and len(passage.text) <= 1024:
-                hits = sum(map(passage.text.__contains__, grams))
-            else:
-                hits = len(grams & passage_grams(n))
-            if hits > best:
-                best, best_id = hits, passage.id
-                if best == len(grams):
-                    break
-        overlap = best / len(grams) if grams else 0.0
+        else:
+            content = "".join(sentence[a:b] for a, b in gaps(spans, len(sentence))).strip()
+            grams = _ngrams(content)
+            cited = dict.fromkeys(int(sentence[left + 1 : right - 1]) for left, right in spans)
+            for n in cited:
+                passage = by_n[n]
+                # 短句直接找子字串；不足三字時依原規則須比對整段。
+                if NGRAM_SIZE <= len(content) <= 32 and len(passage.text) <= 1024:
+                    hits = sum(map(passage.text.__contains__, grams))
+                else:
+                    hits = len(grams & passage_grams(passage.text))
+                if hits > best:
+                    best, best_id = hits, passage.id
+                    if best == len(grams):
+                        break
+            overlap = best / len(grams) if grams else 0.0
         supported = overlap >= SUPPORT_THRESHOLD
         return {
             "sentence": sentence,
             "supported": supported,
             "best_match_passage_id": best_id if supported else None,
             "overlap_score": round(overlap, 4),
-        }, []
+        }, numbers
 
     return analyze
 
@@ -185,12 +171,12 @@ def _entities(text: str) -> list[tuple[str, EntityKind]]:
 
     DATE 的各式樣互相重疊時（「民國115年1月1日」含「1月1日」）取最左、最長的那個。
     """
-    if not any(c in text for c in "億萬千%‰年月日-Q"):
-        return []
-    dates: list[re.Match[str]] = []
-    candidates = sorted((m for r in _DATE_RES for m in r.finditer(text)), key=lambda m: (m.start(), -m.end()))
-    for m in candidates:
-        if not dates or m.start() >= dates[-1].end():
-            dates.append(m)
-    found = [(m[0], EntityKind.NUM) for m in _NUM_RE.finditer(text)] + [(m[0], EntityKind.DATE) for m in dates]
+    found = [(m[0], EntityKind.NUM) for m in _NUM_RE.finditer(text)] if any(c in text for c in "億萬千%‰") else []
+    if any(c in text for c in "年月-Q"):
+        dates = (m for pattern in _DATE_RES for m in pattern.finditer(text))
+        end = 0
+        for match in sorted(dates, key=lambda m: (m.start(), -m.end())):
+            if match.start() >= end:
+                found.append((match[0], EntityKind.DATE))
+                end = match.end()
     return list(dict.fromkeys(found))

@@ -114,3 +114,12 @@ def test_select_identical_text_keeps_separate_ids_and_updates_when_edited() -> N
     assert select("年費", passages, 8) == passages[:2]
     passages[0].text = "一般消費"
     assert select("年費", passages, 8) == passages[1:]
+
+
+def test_select_counts_locator_and_body_separately_without_crossing_the_boundary() -> None:
+    # 跨過標題與內文的「年費」不算命中。內文重複時，標題仍參與計分。
+    a = Passage(id="a", source="s", locator="年", text="費用")
+    b = Passage(id="b", source="s", locator="年費", text="費用")
+    assert select("年費", [a, b], budget=2) == [b]
+    c = Passage(id="c", source="s", locator="年", text="年費")
+    assert select("年費", [a, c], budget=2) == [c]

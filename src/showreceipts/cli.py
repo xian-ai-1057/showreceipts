@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .config import ShowReceiptsConfig
 from .generators import Generator, GeneratorError, OpenAICompatGenerator
-from .models import PASSAGE_LIST, Passage
+from .models import PASSAGE_LIST
 from .pipeline import answer, postprocess
 from .selector import select
 from .splitter import split
@@ -20,9 +20,8 @@ from .splitter import split
 
 def main(argv: Sequence[str] | None = None, *, generator: Generator | None = None) -> int:
     args = _parser().parse_args(argv)
-    args.generator = generator
     try:
-        output = args.run(args)
+        output = _run(args, generator)
     except (OSError, ValueError, ImportError, GeneratorError) as exc:
         print(f"showreceipts: {exc}", file=sys.stderr)
         return 1
@@ -43,9 +42,7 @@ def default_generator(
 
 
 def _env_temperature() -> float | None:
-    value = os.environ.get("SHOWRECEIPTS_TEMPERATURE")
-    if value is None:
-        return 0.0
+    value = os.environ.get("SHOWRECEIPTS_TEMPERATURE", "0")
     if value.strip() == "default":
         return None
     try:
@@ -54,29 +51,22 @@ def _env_temperature() -> float | None:
         raise ValueError(f"SHOWRECEIPTS_TEMPERATURE must be a number or 'default', got {value!r}") from None
 
 
-def _split(args: argparse.Namespace) -> str:
-    passages = split(args.document, target_chars=args.target_chars, source=args.source)
-    return PASSAGE_LIST.dump_json(passages, indent=2).decode()
+def _run(args: argparse.Namespace, generator: Generator | None) -> str:
+    if args.command == "split":
+        passages = split(args.document, target_chars=args.target_chars, source=args.source)
+        return PASSAGE_LIST.dump_json(passages, indent=2).decode()
 
-
-def _answer(args: argparse.Namespace) -> str:
-    passages = split(args.document) if args.document else _load_passages(args.passages)
-    selected = select(args.question, passages, args.budget)
-    generator = args.generator
-    if generator is None:
-        generator = default_generator(base_url=args.base_url, model=args.model, api_key=args.api_key)
-    return answer(args.question, selected, generator).model_dump_json(indent=2)
-
-
-def _postprocess(args: argparse.Namespace) -> str:
-    passages = _load_passages(args.passages)
-    answer_text = Path(args.answer_file).read_text(encoding="utf-8") if args.answer_file else sys.stdin.read()
-    config = ShowReceiptsConfig(input_marker_base=args.input_marker_base)
-    return postprocess(answer_text, passages, config=config).model_dump_json(indent=2)
-
-
-def _load_passages(path: str) -> list[Passage]:
-    return PASSAGE_LIST.validate_json(Path(path).read_bytes())
+    passages = split(args.document) if args.document else PASSAGE_LIST.validate_json(Path(args.passages).read_bytes())
+    if args.command == "postprocess":
+        text = Path(args.answer_file).read_text(encoding="utf-8") if args.answer_file else sys.stdin.read()
+        config = ShowReceiptsConfig(input_marker_base=args.input_marker_base)
+        result = postprocess(text, passages, config=config)
+    else:
+        selected = select(args.question, passages, args.budget)
+        if generator is None:
+            generator = default_generator(base_url=args.base_url, model=args.model, api_key=args.api_key)
+        result = answer(args.question, selected, generator)
+    return result.model_dump_json(indent=2)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -87,7 +77,6 @@ def _parser() -> argparse.ArgumentParser:
     spl.add_argument("document", help="Document 檔案；格式由副檔名決定")
     spl.add_argument("--target-chars", type=int, default=500, help="每段目標字數")
     spl.add_argument("--source", help="Passage 的 Source；預設為檔名")
-    spl.set_defaults(run=_split)
 
     ans = commands.add_parser(
         "answer", help="問題 + Document 檔案或 Passage JSON → split → select → 呼叫 Generator → Cited Answer JSON"
@@ -100,11 +89,10 @@ def _parser() -> argparse.ArgumentParser:
     ans.add_argument("--base-url", help="OpenAI 相容端點；預設讀 SHOWRECEIPTS_BASE_URL，再預設本機 Ollama")
     ans.add_argument("--model", help="模型名稱；預設讀 SHOWRECEIPTS_MODEL")
     ans.add_argument("--api-key", help="API key；預設讀 SHOWRECEIPTS_API_KEY")
-    ans.set_defaults(run=_answer)
 
     post = commands.add_parser("postprocess", help="外部答案 + Passage JSON → Cited Answer JSON")
     post.add_argument("--passages", required=True, help="Passage JSON 清單檔")
     post.add_argument("--answer-file", help="答案文字檔；省略時從 stdin 讀入")
     post.add_argument("--input-marker-base", type=int, choices=(0, 1), default=1, help="答案編號的起點")
-    post.set_defaults(run=_postprocess)
+    post.set_defaults(document=None)
     return parser

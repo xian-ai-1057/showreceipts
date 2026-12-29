@@ -533,3 +533,27 @@ def test_split_docx_that_cannot_be_parsed_raises_clear_error(data: bytes) -> Non
         split((data, "broken.docx"))
 
     assert " at 0x" not in str(error.value)
+
+
+def test_split_markdown_invalid_utf8_reports_original_filename() -> None:
+    with pytest.raises(ValueError, match=r"^bad\.md is not UTF-8 text:"):
+        split((b"\xff", "bad.md"))
+
+
+def test_split_markdown_empty_heading_clears_deeper_levels() -> None:
+    text = "# 卡片\n#### 特約店\n內容\n##\n### 費用\n費用說明\n#\n未分類"
+    passages = split((text.encode(), "card.md"))
+    assert [(p.locator, p.text) for p in passages] == [
+        ("卡片 > 特約店", "內容"),
+        ("卡片 > 費用", "費用說明"),
+        ("", "未分類"),
+    ]
+
+
+def test_split_docx_style_names_are_local_to_the_document() -> None:
+    first = _tiny_docx(("p", "年費", "標題 1"), ("p", "正卡"))
+    parts = _unzipped(first)
+    parts["word/styles.xml"] = parts["word/styles.xml"].replace("標題 1".encode(), "本文".encode())
+    second = _zip(parts)
+    assert [(p.locator, p.text) for p in split((first, "a.docx"))] == [("年費", "正卡")]
+    assert [(p.locator, p.text) for p in split((second, "b.docx"))] == [("", "年費\n\n正卡")]

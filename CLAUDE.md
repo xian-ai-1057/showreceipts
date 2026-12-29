@@ -19,7 +19,7 @@ _finalize = markers.resolve（正規化、重編號、刪 Fabricated Marker）�
 
 不容易從程式碼一眼看出的不變式：
 
-- **`answer` 從不自己選段**。select 由呼叫端明確呼叫：`cli._answer` 與 demo 的 `/answer` 在 document 和 passages 兩條路徑都先 select 再 answer。
+- **`answer` 從不自己選段**。select 由呼叫端明確呼叫：`cli._run` 的 answer 子指令與 demo 的 `/answer` 在 document 和 passages 兩條路徑都先 select 再 answer。
 - **編號**：`answer` 先去重（`passages.dedupe`），再依給定順序編 1..M。`postprocess` 以原始清單位置（含重複）加上 `input_marker_base` 對應編號，重複者收斂到第一次出現的 Passage。兩個入口只有在「ID 不重複且 base=1」時結果相同（裁決 8）。從不依 `score` 重排。
 - **豁免區只在原始答案上判定**（fenced code、inline code、純網址）。`markers.resolve` 一併回傳處理後答案中的 `marker_spans`，`quality.py` 用它，不重掃處理後的答案。Demo 與報告共用同一份位置。
 - **Quality Report 的 `sentence` 是答案的逐字子字串**；`demo/index.html` 依序用 `indexOf` 定位句子，以 `sentence_index` 對回 Uncited Sentence。改句切分時兩邊要一起看。

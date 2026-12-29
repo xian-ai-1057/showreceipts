@@ -10,7 +10,7 @@ import math
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from functools import cached_property
 from typing import NamedTuple
 
@@ -19,7 +19,7 @@ from .models import Passage
 _GROUP_CHARS = r" \t,，、\-–~～"
 _GROUP_RE = re.compile(rf"\[((?:[{_GROUP_CHARS}]*\d)+[{_GROUP_CHARS}]*)\]")
 _ITEM_SPLIT_RE = re.compile(r"[,，、]")
-_ITEM_RE = re.compile(r"(\d+)(?:[ \t]*[-–~～][ \t]*(\d+))?")
+_RANGE_RE = re.compile(r"(\d+)[ \t]*[-–~～][ \t]*(\d+)")
 _MAX_DIGITS = 9
 _SPACES = " \t"
 _PUNCTUATION = frozenset("，。、；：！？）」』,.;:!?)")
@@ -66,7 +66,7 @@ def resolve(text: str, numbering: Mapping[int, Passage]) -> Resolved:
     pieces.append(renumberer.rewrite(text[pos:]))
     written = "".join(pieces)
     # 暫代符號與方括號都是單一字元，換回方括號不會移動位置。
-    spans = [m.span() for m in renumberer.written_re.finditer(written)]
+    spans = [m.span() for m in re.finditer(rf"{renumberer.open}\d+{renumberer.close}", written)]
     answer = written.replace(renumberer.open, "[").replace(renumberer.close, "]")
     return Resolved(answer, renumberer.cited, list(renumberer.fabricated), spans)
 
@@ -82,9 +82,12 @@ def _exempt_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def gaps(spans: list[tuple[int, int]], length: int) -> list[tuple[int, int]]:
-    edges = [0, *(i for span in spans for i in span), length]
-    return list(zip(edges[::2], edges[1::2], strict=True))
+def gaps(spans: Sequence[tuple[int, int]], length: int) -> Iterator[tuple[int, int]]:
+    pos = 0
+    for start, end in spans:
+        yield pos, start
+        pos = end
+    yield pos, length
 
 
 def fenced_code(text: str) -> list[tuple[int, int]]:
@@ -126,7 +129,6 @@ class _Renumberer:
         self.numbering = numbering
         # 改寫後的 marker 以 open/close 暫代方括號，被刪的群組先換成 deleted。
         self.open, self.close, self.deleted = _unused_private_use_chars(text)
-        self.written_re = re.compile(f"{re.escape(self.open)}\\d+{re.escape(self.close)}")
         self.display: dict[str, str] = {}
         self.cited: list[Passage] = []
         self.fabricated: dict[str, None] = {}
@@ -149,27 +151,23 @@ class _Renumberer:
         return sorted(self.numbering)
 
     def _replace_group(self, m: re.Match[str]) -> str:
-        if m[1].isdecimal():
-            if (passage := self.numbering.get(_to_int(m[1]))) is not None:
-                return self._display(passage)
-            self.fabricated.setdefault(m[0])
-            return self.deleted
         written = []
         for item in _ITEM_SPLIT_RE.split(m[1]):
             item = item.strip(_SPACES)
             if not item:
                 continue
-            match = _ITEM_RE.fullmatch(item)
-            if not match:
-                self.fabricated.setdefault(m[0])
-                continue
-            low = _to_int(match[1])
-            high = _to_int(match[2]) if match[2] else low
-            # 在已排序的編號中找交集，不展開模型給的巨大範圍。
-            hits = self.keys[bisect_left(self.keys, low) : bisect_right(self.keys, high)]
-            if not hits or len(hits) != high - low + 1:
-                self.fabricated.setdefault(m[0])
-            written.extend(self._display(self.numbering[k]) for k in hits)
+            if item.isdecimal():
+                if (passage := self.numbering.get(_to_int(item))) is not None:
+                    written.append(self._display(passage))
+                    continue
+            elif match := _RANGE_RE.fullmatch(item):
+                low, high = _to_int(match[1]), _to_int(match[2])
+                # 在已排序的編號中找交集，不展開模型給的巨大範圍。
+                hits = self.keys[bisect_left(self.keys, low) : bisect_right(self.keys, high)]
+                written.extend(self._display(self.numbering[k]) for k in hits)
+                if hits and len(hits) == high - low + 1:
+                    continue
+            self.fabricated.setdefault(m[0])
         return "".join(written) or self.deleted
 
     def _display(self, passage: Passage) -> str:

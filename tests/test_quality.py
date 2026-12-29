@@ -311,3 +311,15 @@ def test_quality_repeated_sentence_scores_follow_citation_order_and_are_independ
     assert supports[0] is not supports[2]
     passages[0].text = "無"
     assert postprocess(raw, passages).quality_report.sentence_supports[0].best_match_passage_id == "b"
+
+
+def test_quality_repeated_citation_of_long_passage_under_500ms() -> None:
+    # 同一句的同一段只須比對一次，仍應保留每個 [1]。
+    content = "".join(chr(0x4E00 + i) for i in range(4000))
+    raw = content + "[1]" * 6000
+    passage = _passage("a", content[::-1])
+    start = time.perf_counter()
+    result = postprocess(raw, [passage])
+    assert time.perf_counter() - start < 0.5
+    assert result.answer == raw
+    assert result.quality_report.sentence_supports[0].overlap_score == 0

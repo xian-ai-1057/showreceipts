@@ -6,127 +6,75 @@
 <title>showreceipts demo</title>
 <style>
   :root {
-    --text: #1f2328;
     --muted: #656d76;
     --line: #d0d7de;
     --panel: #f6f8fa;
     --accent: #0969da;
-    --accent-soft: #ddf4ff;
     --error: #cf222e;
-    --error-soft: #ffebe9;
-    --uncited-bg: #fff8c5;
-    --low-support: #9a6700;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     padding: 1rem;
-    color: var(--text);
+    color: #1f2328;
     background: #fff;
     font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   }
-  header { max-width: 1280px; margin: 0 auto 1rem; }
+  header, main { max-width: 1280px; margin: 0 auto; }
+  header { margin-bottom: 1rem; }
   header h1 { margin: 0; font-size: 1.4rem; }
-  header p { margin: .25rem 0 0; color: var(--muted); }
+  header p { margin: .25rem 0 0; }
+  header p, .hint, #status, .quality, dt { color: var(--muted); }
   main {
-    max-width: 1280px;
-    margin: 0 auto;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(280px, 38%);
     gap: 1.5rem;
     align-items: start;
   }
-  fieldset { margin: 0 0 .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: 6px; }
-  legend { font-weight: 600; padding: 0 .25rem; }
-  textarea, input, button { font: inherit; }
-  textarea, input[type="text"] {
-    width: 100%;
-    padding: .5rem;
+  fieldset, textarea, input[type="text"], button, #error, .turn, aside {
     border: 1px solid var(--line);
     border-radius: 6px;
   }
-  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; resize: vertical; }
+  fieldset { margin: 0 0 .75rem; padding: .75rem; }
+  legend { font-weight: 600; padding: 0 .25rem; }
+  textarea, input, button { font: inherit; }
+  textarea, .small, .split-preview, .quality, figcaption, details h4, pre { font-size: 13px; }
+  textarea, input[type="text"] { width: 100%; padding: .5rem; }
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; }
   label { display: block; font-weight: 600; margin-bottom: .25rem; }
   .row { display: flex; gap: .5rem; margin-top: .5rem; }
   .row input { flex: 1; }
-  button {
-    padding: .4rem .9rem;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--panel);
-    cursor: pointer;
-  }
-  button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button { padding: .4rem .9rem; background: var(--panel); cursor: pointer; }
+  button[type="submit"], .marker.active { background: var(--accent); color: #fff; }
+  button[type="submit"] { border-color: var(--accent); }
   button:disabled { opacity: .6; cursor: progress; }
-  .small { font-size: 13px; padding: .2rem .6rem; margin-top: .5rem; }
+  .small { padding: .2rem .6rem; margin-top: .5rem; }
   .modes label { display: inline-flex; align-items: center; gap: .3rem; margin-right: 1.25rem; font-weight: normal; }
-  #document-info { margin: .5rem 0 0; }
-  .split-preview { margin: .5rem 0 0; padding-left: 1.5rem; font-size: 13px; }
-  .split-preview li { overflow-wrap: anywhere; }
-  #error {
-    margin: .75rem 0 0;
-    padding: .5rem .75rem;
-    border: 1px solid var(--error);
-    border-radius: 6px;
-    background: var(--error-soft);
-    color: var(--error);
-    white-space: pre-wrap;
-  }
-  #status { margin: .5rem 0 0; color: var(--muted); }
+  #document-info, #status, .split-preview, .quality, figure { margin: .5rem 0 0; }
+  .split-preview { padding-left: 1.5rem; }
+  .split-preview li, .answer, pre, aside h3, dd { overflow-wrap: anywhere; }
+  #error, .answer, pre { white-space: pre-wrap; }
+  #error, .missing-entity, .fabricated code { color: var(--error); }
+  #error { margin: .75rem 0 0; padding: .5rem .75rem; border-color: var(--error); background: #ffebe9; }
   #history h2, aside h2 { font-size: 1.1rem; margin: 1.25rem 0 .5rem; }
   aside h2 { margin-top: 0; }
-  .hint { color: var(--muted); }
-  .turn { border: 1px solid var(--line); border-radius: 6px; padding: .75rem 1rem; margin-bottom: 1rem; }
-  .turn h3 { margin: 0 0 .5rem; font-size: 1rem; }
-  .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .marker {
-    padding: 0 .15rem;
-    border: none;
-    border-radius: 3px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .marker.active { background: var(--accent); color: #fff; }
-  .uncited { background: var(--uncited-bg); }
-  .low-support {
-    text-decoration: underline dashed var(--low-support);
-    text-decoration-thickness: 1px;
-    text-underline-offset: .3em;
-  }
-  .missing-entity { color: var(--error); font-weight: 600; }
-  .quality { margin: .5rem 0 0; font-size: 13px; color: var(--muted); }
+  .turn, aside { padding: .75rem 1rem; }
+  .turn { margin-bottom: 1rem; }
+  .turn h3, aside h3 { margin: 0 0 .5rem; font-size: 1rem; }
+  .marker, .missing-entity { font-weight: 600; }
+  .marker { padding: 0 .15rem; border: none; border-radius: 3px; background: #ddf4ff; color: var(--accent); }
+  .uncited { background: #fff8c5; }
+  .low-support { text-decoration: underline dashed #9a6700; text-decoration-thickness: 1px; text-underline-offset: .3em; }
   .citations { margin: .75rem 0 0; padding-left: 0; list-style: none; font-size: 14px; }
   .citations li { margin: .15rem 0; }
   details { margin-top: .75rem; }
   summary { cursor: pointer; color: var(--accent); }
   .columns { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
-  figure { margin: .5rem 0 0; }
-  figcaption, details h4 { font-size: 13px; font-weight: 600; margin: .5rem 0 .25rem; }
-  pre {
-    margin: 0;
-    padding: .5rem;
-    background: var(--panel);
-    border-radius: 6px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: 13px;
-  }
-  .fabricated code { color: var(--error); }
-  aside {
-    position: sticky;
-    top: 1rem;
-    max-height: calc(100vh - 2rem);
-    overflow: auto;
-    padding: .75rem 1rem;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: #fff;
-  }
-  aside h3 { margin: 0 0 .5rem; font-size: 1rem; overflow-wrap: anywhere; }
+  figcaption, details h4 { font-weight: 600; margin: .5rem 0 .25rem; }
+  pre { margin: 0; padding: .5rem; background: var(--panel); border-radius: 6px; }
+  aside { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; background: #fff; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .75rem; margin: 0 0 .75rem; font-size: 14px; }
-  dt { color: var(--muted); }
-  dd { margin: 0; overflow-wrap: anywhere; }
+  dd { margin: 0; }
   @media (max-width: 800px) {
     main, .columns { grid-template-columns: 1fr; }
     aside { position: static; max-height: none; }
@@ -188,7 +136,6 @@
 const SAMPLE_URL = "/samples/lumen_passages.json";
 const SAMPLE_DOCUMENT_URL = "/samples/lumen.md";
 const $ = (id) => document.getElementById(id);
-let turnCount = 0;
 let currentDocument = null;  // { name, blob, sample }：上傳模式送出的 Document
 
 // Python 的位置按 Unicode 字元計，瀏覽器的 slice 按 UTF-16 計。每個 [n] 自身都是 ASCII。
@@ -240,13 +187,14 @@ function setDocument(doc) {
   $("split-preview").hidden = true;
 }
 
-function currentMode() {
-  return document.querySelector('input[name="mode"]:checked').value;
+function uploadMode() {
+  return $("ask-form").elements.mode.value === "upload";
 }
 
 function switchMode() {
-  $("upload-mode").hidden = currentMode() !== "upload";
-  $("paste-mode").hidden = currentMode() !== "paste";
+  const upload = uploadMode();
+  $("upload-mode").hidden = !upload;
+  $("paste-mode").hidden = upload;
   $("error").hidden = true;
 }
 
@@ -263,7 +211,7 @@ async function documentPayload({ name, blob }) {
 
 // 提問來源：回傳 /answer 請求中 question 以外的欄位（document 或 passages 擇一）。
 async function readSource() {
-  if (currentMode() === "upload") {
+  if (uploadMode()) {
     if (!currentDocument) throw new Error("請先選擇要上傳的 Document。");
     return { document: await documentPayload(currentDocument) };
   }
@@ -333,87 +281,65 @@ function formatDetail(detail) {
 }
 
 function addTurn(question, cited) {
-  turnCount += 1;
-  const turn = el("article", { class: "turn" },
-    el("h3", {}, `Q${turnCount}：${question}`),
+  const turns = $("turns");
+  turns.prepend(el("article", { class: "turn" },
+    el("h3", {}, `Q${turns.childElementCount + 1}：${question}`),
     renderAnswer(cited),
     renderQualitySummary(cited.quality_report),
     renderCitationList(cited),
     renderComparison(cited),
-  );
-  $("turns").prepend(turn);
+  ));
   $("history").hidden = false;
 }
 
-// 答案逐句包成 span，再把 [n] 按鈕與「來源裡找不到」的實體嵌進去；Quality Report 標示見 qualityRanges。
-function renderAnswer(cited) {
+// 相同起點取較長的實體。跨句或與前一個標記重疊的部分維持純文字。
+function renderAnswer({ answer: text, marker_spans, citations, quality_report: report }) {
   const box = el("div", { class: "answer" });
-  const text = cited.answer;
-  const { sentences, entities: tokens } = qualityRanges(cited);
-  for (const { start, end, n } of citationMarkers(text, cited.marker_spans)) {
-    const citation = cited.citations[n - 1];
-    if (!citation) continue;
-    tokens.push({ start, end, render: () => markerButton(text.slice(start, end), citation) });
+  const tokens = citationMarkers(text, marker_spans);
+  for (const { entity, kind } of report?.unsupported_entities ?? []) {
+    const title = `來源裡找不到這個${kind === "date" ? "日期" : "數字"}`;
+    for (let start = text.indexOf(entity); start >= 0; start = text.indexOf(entity, start + entity.length)) {
+      tokens.push({ start, end: start + entity.length, title });
+    }
   }
-  tokens.sort((a, b) => a.start - b.start);
+  tokens.sort((a, b) => a.start - b.start || b.end - a.end);
   // text[from:to) 轉成節點；只放完全落在範圍內的 token，跨界的照純文字顯示。
-  let cursor = 0;
+  let cursor = 0, entityEnd = 0;
   const inline = (from, to) => {
     const nodes = [];
     let pos = from;
     while (cursor < tokens.length && tokens[cursor].start < to) {
-      const token = tokens[cursor++];
-      if (token.start < pos || token.end > to) continue;
-      nodes.push(text.slice(pos, token.start), token.render());
-      pos = token.end;
+      const { start, end, n, title } = tokens[cursor++];
+      if (title) {
+        if (start < entityEnd) continue;
+        entityEnd = end;
+      }
+      if (start < pos || end > to) continue;
+      const label = text.slice(start, end);
+      nodes.push(text.slice(pos, start), title
+        ? el("span", { class: "missing-entity", title }, label)
+        : markerButton(label, citations[n - 1]));
+      pos = end;
     }
     nodes.push(text.slice(pos, to));
     return nodes;
   };
+  // sentence 是答案中的逐字子字串，依序定位才能正確處理重複句。
+  const uncited = new Map(report?.uncited_sentences.map((item) => [item.sentence_index, item]));
   let pos = 0;
-  for (const sentence of sentences) {
-    box.append(...inline(pos, sentence.start), sentenceSpan(sentence, inline(sentence.start, sentence.end)));
-    pos = sentence.end;
+  for (const [i, support] of (report?.sentence_supports ?? []).entries()) {
+    const start = text.indexOf(support.sentence, pos);
+    if (start < 0) continue;
+    const end = start + support.sentence.length;
+    box.append(...inline(pos, start), sentenceSpan(support, uncited.get(i), inline(start, end)));
+    pos = end;
   }
   box.append(...inline(pos, text.length));
   if (text === "") box.append(el("span", { class: "hint" }, "（刪除 Fabricated Marker 後答案是空字串）"));
   return box;
 }
 
-// Quality Report 的 sentence 是答案的逐字子字串，依序用 indexOf 定位；
-// uncited_sentences 以 sentence_index 對回同一份句切分。實體則標出答案中每一處出現的位置。
-function qualityRanges(cited) {
-  const report = cited.quality_report;
-  if (!report) return { sentences: [], entities: [] };
-  const text = cited.answer;
-  const uncited = new Map(report.uncited_sentences.map((item) => [item.sentence_index, item]));
-  const sentences = [];
-  let from = 0;
-  report.sentence_supports.forEach((support, index) => {
-    const start = text.indexOf(support.sentence, from);
-    if (start < 0) return;
-    from = start + support.sentence.length;
-    sentences.push({ start, end: from, support, uncited: uncited.get(index) });
-  });
-  const found = [];
-  for (const flag of report.unsupported_entities) {
-    for (let at = text.indexOf(flag.entity); at >= 0; at = text.indexOf(flag.entity, at + flag.entity.length)) {
-      found.push({ start: at, end: at + flag.entity.length, flag });
-    }
-  }
-  found.sort((a, b) => a.start - b.start || b.end - a.end);
-  const entities = [];
-  for (const item of found) {
-    if (entities.length && item.start < entities.at(-1).end) continue;
-    entities.push({ ...item, render: () => el("span", {
-      class: "missing-entity",
-      title: `來源裡找不到這個${item.flag.kind === "date" ? "日期" : "數字"}`,
-    }, item.flag.entity) });
-  }
-  return { sentences, entities };
-}
-
-function sentenceSpan({ support, uncited }, children) {
+function sentenceSpan(support, uncited, children) {
   const classes = ["sentence"];
   const notes = [`3-gram 重疊 ${support.overlap_score}${support.best_match_passage_id ? `，最接近 ${support.best_match_passage_id}` : ""}`];
   if (!support.supported) {
@@ -441,6 +367,7 @@ function renderQualitySummary(report) {
 }
 
 function markerButton(label, citation) {
+  if (!citation) return label;
   const button = el("button", { type: "button", class: "marker", title: citation.passage.source }, label);
   button.addEventListener("click", () => showPassage(citation, button));
   return button;
