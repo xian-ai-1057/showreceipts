@@ -19,11 +19,11 @@
 | `test_cli.py`、`test_demo.py`（包裝層） | 只驗證每個操作經包裝後的 JSON 等於直接呼叫 Python API 的結果。行為不在這層重測 |
 | `test_generators.py`（網路） | 用 `chat_server` fixture 在 127.0.0.1 起的假端點 |
 | `test_isolation.py`（結構） | import 邊界、`__all__`、`extra="forbid"`、環境變數、logging |
-| `test_demo_page.py`（前端） | `index.html` 裡 Python 規則的複本，用 node 比對 |
+| `test_demo_page.py`（前端） | 用 node 比對後端提供的引用位置與頁面上的 UTF-16 索引 |
 
 畫面的其餘部分以手動 UAT 驗收，記在 `docs/uat-v1.md`。
 
-- 只測外部行為：呼叫公開函式、比對輸出 JSON，不測內部函式。前端複本是例外，必須拿 `markers.resolve` 的 `marker_spans` 來比對。
+- 只測外部行為：呼叫公開函式、比對輸出 JSON，不測內部函式。前端位置轉換是例外，必須拿 `markers.resolve` 的 `marker_spans` 來比對。
 - 命名：`test_<feature>_<scenario>_<expected>`。
 - 模擬「沒裝 extra」時用 `monkeypatch.setitem(sys.modules, "pypdf", None)`，不用 `importorskip`。
 - spec 的每條 AC 都要對應到一個名字看得出 AC 的測試。review 時把 ticket 的 AC 逐條對到測試名稱，對不到就是缺口。v1 的 #19 AC1（加密 PDF）就是這樣漏掉的。

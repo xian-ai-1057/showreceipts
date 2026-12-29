@@ -1,9 +1,7 @@
 """Citation Marker 處理：把 marker 群組正規化成逐一的 `[n]`，依首次出現順序重編號，刪除 Fabricated Marker。
 
-對外只有 `resolve(text, numbering)`，由 pipeline 呼叫；fenced code 的判定（`FENCE_OPEN_RE`、
-`fence_close_re`、`fence_quotes`）splitter 也共用。fenced code block、inline code、連結網址、純網址是
-豁免區，區內的方括號數字不計入、不刪除、不改號。豁免區只在原始答案上判定；刪除 marker 後再判定結果可能
-不同，所以處理後答案中的 marker 位置由 `resolve` 一併回傳（`marker_spans`），不要重掃處理後的答案。
+fenced code（與 splitter 共用）、inline code、連結網址、純網址裡的方括號數字原樣保留。
+刪除 marker 可能改變豁免區。用 resolve 回傳的 marker_spans，不重掃處理後的答案。
 內部以答案裡沒有的私用區字元暫代方括號；不能假設答案不含私用區，台灣 Big5 的造字就對應到這裡。
 """
 
@@ -11,7 +9,9 @@ import itertools
 import math
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
+from functools import cached_property
 from typing import NamedTuple
 
 from .models import Passage
@@ -19,8 +19,7 @@ from .models import Passage
 _GROUP_CHARS = r" \t,，、\-–~～"
 _GROUP_RE = re.compile(rf"\[((?:[{_GROUP_CHARS}]*\d)+[{_GROUP_CHARS}]*)\]")
 _ITEM_SPLIT_RE = re.compile(r"[,，、]")
-_NUMBER_RE = re.compile(r"\d+")
-_RANGE_RE = re.compile(r"(\d+)[ \t]*[-–~～][ \t]*(\d+)")
+_ITEM_RE = re.compile(r"(\d+)(?:[ \t]*[-–~～][ \t]*(\d+))?")
 _MAX_DIGITS = 9
 _SPACES = " \t"
 _PUNCTUATION = frozenset("，。、；：！？）」』,.;:!?)")
@@ -57,6 +56,8 @@ def resolve(text: str, numbering: Mapping[int, Passage]) -> Resolved:
     `marker_spans` 是改寫後每個 `[n]` 在答案中的位置，依序排列。
     """
     renumberer = _Renumberer(numbering, text)
+    if "[" not in text or "]" not in text:
+        return Resolved(text, [], [], [])
     pieces: list[str] = []
     pos = 0
     for start, end in _exempt_spans(text):
@@ -72,47 +73,34 @@ def resolve(text: str, numbering: Mapping[int, Passage]) -> Resolved:
 
 def _exempt_spans(text: str) -> list[tuple[int, int]]:
     """依序找 fenced code block、inline code、連結網址、純網址，後一種只在前面找到的範圍之外找。"""
-    spans = _fenced_code(text)
-    for find in (_inline_code, _link_urls, _bare_urls):
-        found: list[tuple[int, int]] = []
-        for gap_start, gap_end in _gaps(spans, len(text)):
-            found += find(text, gap_start, gap_end)
-        spans = sorted(spans + found)
+    spans = fenced_code(text)
+    for prefix, pattern in (("`", _INLINE_CODE_RE), ("http", _LINK_URL_RE)):
+        if prefix in text:
+            spans = sorted(spans + [m.span() for a, b in gaps(spans, len(text)) for m in pattern.finditer(text, a, b)])
+    if "http" in text:
+        spans = sorted(spans + [url for a, b in gaps(spans, len(text)) for url in _bare_urls(text, a, b)])
     return spans
 
 
-def _gaps(spans: list[tuple[int, int]], length: int) -> list[tuple[int, int]]:
+def gaps(spans: list[tuple[int, int]], length: int) -> list[tuple[int, int]]:
     edges = [0, *(i for span in spans for i in span), length]
     return list(zip(edges[::2], edges[1::2], strict=True))
 
 
-def fence_close_re(fence: str, quotes: int = 0) -> re.Pattern[str]:
-    """收尾行：同字元、不短於 `fence`，前面的引言符號 `>` 與開頭行一樣是 `quotes` 層。"""
-    quote = rf"(?:>[ \t]*){{{quotes}}}"
-    return re.compile(rf"^[ \t]*{quote}{fence[0]}{{{len(fence)},}}[ \t\r]*$", re.M)
-
-
-def fence_quotes(opening: re.Match[str]) -> int:
-    """`FENCE_OPEN_RE` 比對到的 fence 行在幾層引言裡。"""
-    return opening.string[opening.start() : opening.start(1)].count(">")
-
-
-def _fenced_code(text: str) -> list[tuple[int, int]]:
+def fenced_code(text: str) -> list[tuple[int, int]]:
+    """收尾行的引言層數和 fence 字元須相同，長度不可短於開頭。"""
+    if "```" not in text and "~~~" not in text:
+        return []
     blocks = []
     end = 0
     while opening := FENCE_OPEN_RE.search(text, end):
-        closing = fence_close_re(opening[1], fence_quotes(opening)).search(text, opening.end())
+        fence = opening[1]
+        quotes = opening[0].count(">")
+        close = re.compile(rf"^[ \t]*(?:>[ \t]*){{{quotes}}}{fence[0]}{{{len(fence)},}}[ \t\r]*$", re.M)
+        closing = close.search(text, opening.end())
         end = closing.end() if closing else len(text)
         blocks.append((opening.start(), end))
     return blocks
-
-
-def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
-    return [m.span() for m in _INLINE_CODE_RE.finditer(text, start, end)]
-
-
-def _link_urls(text: str, start: int, end: int) -> list[tuple[int, int]]:
-    return [m.span() for m in _LINK_URL_RE.finditer(text, start, end)]
 
 
 def _bare_urls(text: str, start: int, end: int) -> list[tuple[int, int]]:
@@ -139,34 +127,61 @@ class _Renumberer:
         # 改寫後的 marker 以 open/close 暫代方括號，被刪的群組先換成 deleted。
         self.open, self.close, self.deleted = _unused_private_use_chars(text)
         self.written_re = re.compile(f"{re.escape(self.open)}\\d+{re.escape(self.close)}")
-        self.display: dict[str, int] = {}
+        self.display: dict[str, str] = {}
         self.cited: list[Passage] = []
         self.fabricated: dict[str, None] = {}
 
     def rewrite(self, text: str) -> str:
-        text = _remove_deleted(_GROUP_RE.sub(self._replace_group, text), self.deleted)
+        if "[" not in text:
+            return text
+        text = _GROUP_RE.sub(self._replace_group, text)
+        if self.deleted not in text:
+            return text
+        text = _remove_deleted(text, self.deleted)
         # 改寫後的 marker 已換成私用區字元，此時還比對得到的群組都是刪除後前後拼接出來的。
         while spliced := _GROUP_RE.search(text):
             self.fabricated.setdefault(spliced[0])
             text = _remove_deleted(text[: spliced.start()] + self.deleted + text[spliced.end() :], self.deleted)
         return text
 
-    def _replace_group(self, m: re.Match[str]) -> str:
-        members, has_fabricated = _parse_group(m[1], self.numbering)
-        if has_fabricated:
-            self.fabricated.setdefault(m[0])
-        if not members:
-            return self.deleted
-        return "".join(f"{self.open}{self._display(p)}{self.close}" for p in members)
+    @cached_property
+    def keys(self) -> list[int]:
+        return sorted(self.numbering)
 
-    def _display(self, passage: Passage) -> int:
+    def _replace_group(self, m: re.Match[str]) -> str:
+        if m[1].isdecimal():
+            if (passage := self.numbering.get(_to_int(m[1]))) is not None:
+                return self._display(passage)
+            self.fabricated.setdefault(m[0])
+            return self.deleted
+        written = []
+        for item in _ITEM_SPLIT_RE.split(m[1]):
+            item = item.strip(_SPACES)
+            if not item:
+                continue
+            match = _ITEM_RE.fullmatch(item)
+            if not match:
+                self.fabricated.setdefault(m[0])
+                continue
+            low = _to_int(match[1])
+            high = _to_int(match[2]) if match[2] else low
+            # 在已排序的編號中找交集，不展開模型給的巨大範圍。
+            hits = self.keys[bisect_left(self.keys, low) : bisect_right(self.keys, high)]
+            if not hits or len(hits) != high - low + 1:
+                self.fabricated.setdefault(m[0])
+            written.extend(self._display(self.numbering[k]) for k in hits)
+        return "".join(written) or self.deleted
+
+    def _display(self, passage: Passage) -> str:
         if passage.id not in self.display:
-            self.display[passage.id] = len(self.display) + 1
             self.cited.append(passage)
+            self.display[passage.id] = f"{self.open}{len(self.cited)}{self.close}"
         return self.display[passage.id]
 
 
 def _unused_private_use_chars(text: str) -> list[str]:
+    if not any(c in text for c in "\ue000\ue001\ue002"):
+        return list("\ue000\ue001\ue002")
     present = set(text)
     private_use = itertools.chain(range(0xE000, 0xF900), range(0xF0000, 0x110000))
     unused = list(itertools.islice((c for c in map(chr, private_use) if c not in present), 3))
@@ -175,36 +190,10 @@ def _unused_private_use_chars(text: str) -> list[str]:
     return unused
 
 
-def _parse_group(body: str, numbering: Mapping[int, Passage]) -> tuple[list[Passage], bool]:
-    """回傳（群組中對得到的 Passage，依書寫順序）與（群組是否含 Fabricated Marker）。"""
-    members: list[Passage] = []
-    has_fabricated = False
-    for item in _ITEM_SPLIT_RE.split(body):
-        item = item.strip(_SPACES)
-        if not item:
-            continue
-        if _NUMBER_RE.fullmatch(item):
-            passage = numbering.get(_to_int(item))
-            if passage is None:
-                has_fabricated = True
-            else:
-                members.append(passage)
-        elif rng := _RANGE_RE.fullmatch(item):
-            low, high = _to_int(rng[1]), _to_int(rng[2])
-            if low > high:
-                has_fabricated = True
-                continue
-            # 只走訪既有編號，不展開 low..high。
-            hits = [k for k in sorted(numbering) if low <= k <= high]
-            has_fabricated |= len(hits) != high - low + 1
-            members.extend(numbering[k] for k in hits)
-        else:
-            has_fabricated = True
-    return members, has_fabricated
-
-
 def _to_int(digits: str) -> int | float:
     # 前導零不算位數。超長數字不轉 int：視為無限大，也避開 int() 的位數上限。
+    if len(digits) <= _MAX_DIGITS:
+        return int(digits)
     significant = "".join(str(unicodedata.decimal(d)) for d in digits).lstrip("0")
     return math.inf if len(significant) > _MAX_DIGITS else int(significant or "0")
 

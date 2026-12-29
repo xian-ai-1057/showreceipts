@@ -14,12 +14,13 @@ import hashlib
 import io
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import chain
 from pathlib import Path, PurePath
 from typing import Any
 
-from .markers import FENCE_OPEN_RE, fence_close_re, fence_quotes
-from .models import Passage
+from .markers import fenced_code, gaps
+from .models import PASSAGE_LIST, Passage
 
 Section = tuple[str, str]
 Block = tuple[int, str]
@@ -31,7 +32,7 @@ _BOUNDARIES = (
     re.compile(r"(?<=[。！？；])|(?<=[.!?;][ \t])"),
     re.compile(r"(?<=[ \t])"),
 )
-_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$", re.M)
 # Word 內建標題樣式；其他工具產生的 DOCX 可能用中文樣式名稱。
 _DOCX_HEADING_RE = re.compile(r"(?:Heading|標題|标题) ?([1-9])")
 _DOCX_MAX_XML_BYTES = 50_000_000
@@ -56,13 +57,12 @@ def split(
     if data is None:
         data = Path(document).read_bytes()
     doc_hash = hashlib.sha256(data).hexdigest()[:12]
-    texts = [(locator, text) for locator, body in reader(data, filename) for text in _pack(body, target_chars)]
+    texts = ((loc, part) for loc, body in reader(data, filename) for part in _pack(body, target_chars))
     if source is None:
         source = PurePath(filename).name
-    return [
-        Passage(id=f"{doc_hash}:{i}", text=text, source=source, locator=locator)
-        for i, (locator, text) in enumerate(texts)
-    ]
+    return PASSAGE_LIST.validate_python(
+        {"id": f"{doc_hash}:{i}", "text": text, "source": source, "locator": loc} for i, (loc, text) in enumerate(texts)
+    )
 
 
 # PDF 的「第 n 頁」Locator，Adapter 轉換外部頁碼時共用；沒有頁碼時為空字串。
@@ -85,24 +85,16 @@ def _read_text(data: bytes, filename: str) -> list[Section]:
 
 def _read_markdown(data: bytes, filename: str) -> list[Section]:
     """以 ATX 標題（`#`～`######`）分區段；fenced code 裡的 `#` 行不算標題。"""
-    blocks: list[Block] = []
-    closing: re.Pattern[str] | None = None
-    for line in _decode(data, filename).split("\n"):
-        heading = None if closing else _HEADING_RE.match(line)
-        if heading is None:
-            closing = _fence_closing_after(line, closing)
-            blocks.append((0, line))
-        else:
-            blocks.append((len(heading.group(1)), (heading.group(2) or "").strip()))
-    return _group_by_headings(blocks, joiner="\n")
-
-
-def _fence_closing_after(line: str, closing: re.Pattern[str] | None) -> re.Pattern[str] | None:
-    """讀完 `line` 後仍在 fenced code 裡時，回傳收尾行的 pattern。"""
-    if closing is None:
-        opener = FENCE_OPEN_RE.match(line)
-        return fence_close_re(opener[1], fence_quotes(opener)) if opener else None
-    return None if closing.match(line) else closing
+    text = _decode(data, filename)
+    blocks = []
+    pos = 0
+    for start, end in gaps(fenced_code(text), len(text)):
+        for heading in _HEADING_RE.finditer(text, start, end):
+            blocks.append((0, text[pos : heading.start()].removesuffix("\n")))
+            blocks.append((len(heading[1]), (heading[2] or "").strip()))
+            pos = heading.end() + 1
+    blocks.append((0, text[pos:]))
+    return _group_by_headings(blocks, joiner="")
 
 
 def _read_pdf(data: bytes, filename: str) -> list[Section]:
@@ -202,23 +194,25 @@ def _group_by_headings(blocks: list[Block], *, joiner: str) -> list[Section]:
     sections: list[Section] = []
     headings: list[Block] = []
     body: list[str] = []
-    for level, text in blocks:
+    for level, text in chain(blocks, [(1, "")]):
         if not level:
             body.append(text)
             continue
-        sections.append((_heading_path(headings), joiner.join(body)))
-        headings = [(lv, title) for lv, title in headings if lv < level] + [(level, text)]
-        body = []
-    sections.append((_heading_path(headings), joiner.join(body)))
+        if body:
+            locator = " > ".join(title for _, title in headings if title)
+            sections.append((locator, joiner.join(body)))
+            body.clear()
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        if text:
+            headings.append((level, text))
     return sections
-
-
-def _heading_path(headings: list[Block]) -> str:
-    return " > ".join(title for _, title in headings if title)
 
 
 def _pack(text: str, target_chars: int) -> list[str]:
     """依序把切點放進同一段，直到下一塊會超過 target_chars；每塊在 `_pieces` 已經不超過上限。"""
+    if len(text) <= target_chars:
+        return [body] if (body := text.strip()) else []
     packed, current = [], ""
     for piece in _pieces(text, target_chars, level=0):
         if current and len(current) + len(piece) > target_chars:
@@ -226,17 +220,20 @@ def _pack(text: str, target_chars: int) -> list[str]:
             current = ""
         current += piece
     packed.append(current)
-    return [part.strip() for part in packed if part.strip()]
+    return [body for part in packed if (body := part.strip())]
 
 
-def _pieces(text: str, limit: int, *, level: int) -> list[str]:
-    """把超過 limit 的文字依 `_BOUNDARIES` 由粗到細切開（切點字元留在前一塊），都切不開才硬切。"""
-    if len(text) <= limit:
-        return [text]
+def _pieces(text: str, limit: int, level: int) -> Iterator[str]:
+    """從段落到空白逐層找切點，皆找不到才硬切。"""
     if level == len(_BOUNDARIES):
-        return [text[i : i + limit] for i in range(0, len(text), limit)]
-    parts = [part for part in _BOUNDARIES[level].split(text) if part]
-    return [piece for part in parts for piece in _pieces(part, limit, level=level + 1)]
+        for i in range(0, len(text), limit):
+            yield text[i : i + limit]
+        return
+    for part in _BOUNDARIES[level].split(text):
+        if len(part) > limit:
+            yield from _pieces(part, limit, level + 1)
+        elif part:
+            yield part
 
 
 _READERS: dict[str, Callable[[bytes, str], list[Section]]] = {

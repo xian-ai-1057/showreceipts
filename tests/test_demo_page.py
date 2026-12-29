@@ -1,10 +1,4 @@
-"""demo/index.html 裡的 Python 規則複本：用 node 跑頁面上 `<markers-port>` 那段 JS，結果要和 Python 一致。
-
-`marker_spans` 不在 JSON 裡，頁面以移植的 `citationMarkers` 在處理後的答案裡找出 `[n]` 按鈕的位置。這裡拿
-test_markers.py 的表格與隨機產生的答案，比對它在處理後答案上找到的位置，與 `markers.resolve` 對同一份答案的判定。
-刪除 marker 偶爾會讓豁免區改變（例如 ` [9]```` 刪掉後變成行首的 fence），這時頁面與原始答案上的判定不同，
-這是只拿得到處理後答案的限制，不在這裡比。改了 markers.py 的豁免規則、這個測試紅了，就同步改 index.html。
-"""
+"""以 node 驗證前端確實在 Python 解析原始答案時標記的位置顯示按鈕。"""
 
 import json
 import random
@@ -16,8 +10,10 @@ import unicodedata
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from test_markers import DELETION, EXEMPTION, GRAMMAR
 
+from demo.app import DEMO_JSON, create_app
 from showreceipts import Passage, ShowReceiptsConfig, postprocess
 from showreceipts.markers import _ends_url, resolve
 
@@ -29,28 +25,19 @@ TOKENS = [
     "–", "·", "＄", "｡", "\U00016fe2", "王", "甲", "\ue000", "\U000f0000", " ", " [1]", " [2]", "[3]", " [1-2]", " [9]",
 ]  # fmt: skip
 
-# 頁面上的移植原樣放進 node；和頁面一樣只留對得到 Citation 的 [n]，位置以 code point 計。
 _SCRIPT = """
 %s
 const cp = (s, i) => Array.from(s.slice(0, i)).length;
 const answers = JSON.parse(require("fs").readFileSync(0, "utf8"));
-console.log(JSON.stringify(answers.map(([text, cited]) => citationMarkers(text)
-  .filter(({ n }) => n >= 1 && n <= cited)
-  .map(({ start, end }) => [cp(text, start), cp(text, end)]))));
-"""
-
-# 每個 code point 丟給頁面的 URL_END_RE，列出純網址會停下的字元。
-_URL_END_SCRIPT = """
-const ends = [];
-for (let c = 0; c <= 0x10ffff; c++) if ((c < 0xd800 || c > 0xdfff) && URL_END_RE.test(String.fromCodePoint(c))) ends.push(c);
-console.log(JSON.stringify(ends));
+console.log(JSON.stringify(answers.map(([text, spans]) => citationMarkers(text, spans)
+  .map(({ start, end, n }) => [cp(text, start), cp(text, end), n]))));
 """
 
 
 def _port() -> str:
-    found = re.search(r"// <markers-port>\n(.*?)// </markers-port>", INDEX.read_text(encoding="utf-8"), re.S)
-    assert found, "<markers-port> block not found in demo/index.html"
-    return found.group(1)
+    found = re.search(r"function citationMarkers\(.*?\n}", INDEX.read_text(encoding="utf-8"), re.S)
+    assert found
+    return found[0]
 
 
 def _node(script: str, payload: object) -> object:
@@ -76,10 +63,10 @@ def test_demo_page_citation_markers_found_where_python_wrote_them() -> None:
     for example, raw, n, base in _cases():
         passages = [Passage(id=f"P{k}", text=f"text {k}", source="doc.md") for k in range(1, n + 1)]
         cited = postprocess(raw, passages, config=ShowReceiptsConfig(input_marker_base=base))
-        # 處理後的 [n] 已依首次出現排成 1..K，以 n 對到第 n 段重掃時位置不變。
-        rescanned = resolve(cited.answer, dict(enumerate(passages, start=1)))
-        answers.append([cited.answer, len(cited.citations)])
-        expected.append((example, cited.answer, [list(span) for span in rescanned.marker_spans]))
+        resolved = resolve(raw, dict(enumerate(passages, base)))
+        answers.append([cited.answer, resolved.marker_spans])
+        spans = [[s, e, int(cited.answer[s + 1 : e - 1])] for s, e in resolved.marker_spans]
+        expected.append((example, cited.answer, spans))
 
     found = _node(_SCRIPT % _port(), answers)
 
@@ -89,12 +76,22 @@ def test_demo_page_citation_markers_found_where_python_wrote_them() -> None:
     assert mismatches == []
 
 
-@pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_demo_page_bare_url_ends_at_same_characters_as_python() -> None:
-    # 只比 Python 這版 Unicode 已指派的字元；node 的 Unicode 可能較新。
-    assigned = {c for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) != "Cn"}
-    python_ends = {c for c in assigned if _ends_url(chr(c))}
+def test_demo_page_bare_url_ends_at_whitespace_and_wide_punctuation() -> None:
+    for code in range(sys.maxunicode + 1):
+        char = chr(code)
+        punctuation = unicodedata.category(char).startswith("P") and unicodedata.east_asian_width(char) in ("F", "W")
+        assert _ends_url(char) == (char.isspace() or punctuation or char in "“”‘’…—～")
 
-    node_ends = set(_node(_port() + _URL_END_SCRIPT, None)) & assigned
 
-    assert sorted(node_ends ^ python_ends) == []
+def test_demo_page_uses_original_positions_when_deletion_exposes_a_fence(fake_generator) -> None:
+    # 刪 [9] 之後，重掃答案會誤以為 [1] 在程式碼內。
+    fake_generator.reply = "[9]```\n😀原文 [1]"
+    client = TestClient(create_app(generator=fake_generator))
+    body = {"question": "q", "passages": [{"id": "p", "text": "原文", "source": "s"}]}
+    assert DEMO_JSON in client.get("/").text
+    response = client.post("/answer", json=body, headers={"accept": DEMO_JSON})
+    assert response.headers["content-type"] == DEMO_JSON
+    result = response.json()
+    assert result.pop("marker_spans") == [[8, 11]]
+    assert len(fake_generator.calls) == 1
+    assert result == client.post("/answer", json=body).json()

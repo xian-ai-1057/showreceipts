@@ -7,15 +7,15 @@ NUM／DATE 實體的子字串比對，另加 Uncited Sentence。句子以答案�
 """
 
 import re
-from bisect import bisect_left
 from collections.abc import Sequence
+from functools import lru_cache
 
-from .models import Citation, EntityFlag, EntityKind, Passage, QualityReport, SentenceSupport, UncitedSentence
+from .models import Citation, EntityFlag, EntityKind, Passage, QualityReport
 
 SUPPORT_THRESHOLD = 0.15
 NGRAM_SIZE = 3
 
-_SENTENCE_BREAK_RE = re.compile(r"(?<=[。！？])|\n+|(?<=[.!?])\s+")
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[。！？])|\n+|(?<=[.!?])\s+|\Z")
 # 行首清單序號：「1. 」「1.」「2) 」「(1) 」「（1）」「3、」「- 」「* 」「+ 」；序號後緊接數字的不算（「3.8%」）。
 _ENUMERATOR_RE = re.compile(r"\s*(?:[(（]\d+[)）]\s*|\d+[.)](?!\d)\s*|\d+、|[-*+](?:\s+|$))")
 # 連續的單獨序號會併成一句（「2.\n3.\n4. 回饋」），檢查 Uncited Sentence 時整串去掉。
@@ -43,35 +43,30 @@ def build_quality_report(
     marker_spans: Sequence[Span],
 ) -> QualityReport:
     """`citations` 與 `passages` 同 Cited Answer；`marker_spans` 是答案中每個 `[n]` 的位置。"""
-    sentences = _split_sentences(answer, marker_spans)
-    passage_by_n = {c.n: c.passage for c in citations}
-    # 長答案會反覆引用同幾個 Passage：3-gram 每個 Passage 只算一次，marker 依位置二分取出。
-    grams_by_n: dict[int, set[str]] = {}
-    marker_starts = [s for s, _ in marker_spans]
-    supports = []
-    uncited = []
-    for index, (start, end) in enumerate(sentences):
+    analyze = _sentence_analyzer(citations)
+    supports, uncited = [], []
+    cursor = total_supported = 0
+    for index, (start, end) in enumerate(_split_sentences(answer, marker_spans)):
+        # 位置改成句內偏移，避免重複解析同一句，同時保留程式碼與網址的豁免判定。
+        spans = []
+        while cursor < len(marker_spans) and marker_spans[cursor][0] < end:
+            left, right = marker_spans[cursor]
+            spans.append((left - start, right - start))
+            cursor += 1
         sentence = answer[start:end]
-        markers = marker_spans[bisect_left(marker_starts, start) : bisect_left(marker_starts, end)]
-        cited_ns = dict.fromkeys(int(answer[s + 1 : e - 1]) for s, e in markers)
-        for n in cited_ns:
-            if n not in grams_by_n:
-                grams_by_n[n] = _ngrams(passage_by_n[n].text)
-        content = _without(answer, start, end, markers)
-        supports.append(_support(sentence, content, [(passage_by_n[n].id, grams_by_n[n]) for n in cited_ns]))
-        if not markers:
-            enumerator = _ENUMERATORS_RE.match(sentence)
-            numbers = _NUMBER_RE.findall(sentence, enumerator.end() if enumerator else 0)
-            if numbers:
-                uncited.append(UncitedSentence(sentence=sentence, sentence_index=index, numbers=numbers))
-    supported = sum(s.supported for s in supports)
-    passage_text = "\n".join(p.text for p in passages)
+        support, numbers = analyze(sentence, tuple(spans))
+        supports.append(support)
+        total_supported += support["supported"]
+        if numbers:
+            uncited.append({"sentence": sentence, "sentence_index": index, "numbers": numbers})
+    entities = _entities(answer)
+    passage_text = "\n".join(p.text for p in passages) if entities else ""
     return QualityReport(
-        quality_score=supported / len(supports) if supports else 1.0,
+        quality_score=total_supported / len(supports) if supports else 1.0,
         sentence_supports=supports,
         unsupported_entities=[
             EntityFlag(entity=entity, kind=kind, reason=ENTITY_REASON)
-            for entity, kind in _entities(answer)
+            for entity, kind in entities
             if entity not in passage_text
         ],
         uncited_sentences=uncited,
@@ -86,46 +81,35 @@ def _split_sentences(text: str, marker_spans: Sequence[Span]) -> list[Span]:
     - 只有清單序號的片段（「2. 年費…」切出的「2.」）併入下一句。
     """
     marker_end = dict(marker_spans)
-    sentences: list[list[int]] = []
-    enumerator: list[int] | None = None  # 等著併入下一句的清單序號範圍
-    for start, end in _pieces(text):
-        if sentences and enumerator is None:
-            run_end = _marker_run_end(text, start, end, marker_end)
-            same_line = "\n" not in text[sentences[-1][1] : start]
-            if run_end is not None and (run_end == end or same_line):
-                sentences[-1][1] = run_end
-                start = _strip(text, run_end, end)[0]
+    sentences: list[Span] = []
+    pos = 0
+    enumerator = None
+    for brk in _SENTENCE_BREAK_RE.finditer(text):
+        start, end = _strip(text, pos, brk.start())
+        pos = brk.end()
+        if start == end:
+            continue
+        if sentences and enumerator is None and start in marker_end:
+            previous, last = sentences[-1]
+            after = start
+            while after in marker_end:
+                run_end = marker_end[after]
+                after = _strip(text, run_end, end)[0]
+            if run_end == end or "\n" not in text[last:start]:
+                sentences[-1] = (previous, run_end)
+                start = after
                 if start == end:
                     continue
         if _ENUMERATOR_RE.fullmatch(text, start, end):
-            enumerator = [enumerator[0] if enumerator else start, end]
+            if enumerator is None:
+                enumerator = start
+            last_number = end
             continue
-        if enumerator:
-            start, enumerator = enumerator[0], None
-        sentences.append([start, end])
-    if enumerator:
-        sentences.append(enumerator)
-    return [(start, end) for start, end in sentences]
-
-
-def _pieces(text: str) -> list[Span]:
-    pieces = []
-    pos = 0
-    for brk in _SENTENCE_BREAK_RE.finditer(text):
-        pieces.append(_strip(text, pos, brk.start()))
-        pos = brk.end()
-    pieces.append(_strip(text, pos, len(text)))
-    return [(s, e) for s, e in pieces if s < e]
-
-
-# `text[start:end]` 開頭是一串 marker（中間只隔空白）時，回傳最後一個 marker 的結尾。
-def _marker_run_end(text: str, start: int, end: int, marker_end: dict[int, int]) -> int | None:
-    run_end = None
-    pos = start
-    while pos in marker_end:
-        run_end = pos = marker_end[pos]
-        pos = _strip(text, pos, end)[0]
-    return run_end
+        sentences.append((start if enumerator is None else enumerator, end))
+        enumerator = None
+    if enumerator is not None:
+        sentences.append((enumerator, last_number))
+    return sentences
 
 
 def _strip(text: str, start: int, end: int) -> Span:
@@ -136,31 +120,58 @@ def _strip(text: str, start: int, end: int) -> Span:
     return start, end
 
 
-def _without(text: str, start: int, end: int, spans: Sequence[Span]) -> str:
-    pieces = []
-    for s, e in spans:
-        pieces.append(text[start:s])
-        start = e
-    pieces.append(text[start:end])
-    return "".join(pieces).strip()
+def _sentence_analyzer(citations: Sequence[Citation]):
+    """快取限當次報告，QualityReport 驗證時仍會為各句建立獨立物件。"""
+    by_n = {c.n: c.passage for c in citations}
 
+    @lru_cache
+    def passage_grams(n: int) -> set[str]:
+        return _ngrams(by_n[n].text)
 
-def _support(sentence: str, content: str, cited: Sequence[tuple[str, set[str]]]) -> SentenceSupport:
-    """`cited` 是句中引用的（Passage ID, Passage 的 3-gram），依引用順序。"""
-    best_score, best_id = 0.0, None
-    grams = _ngrams(content)
-    if grams:
-        for passage_id, passage_grams in cited:
-            score = len(grams & passage_grams) / len(grams)
-            if score > best_score:
-                best_score, best_id = score, passage_id
-    supported = best_score >= SUPPORT_THRESHOLD
-    return SentenceSupport(
-        sentence=sentence,
-        supported=supported,
-        best_match_passage_id=best_id if supported else None,
-        overlap_score=round(best_score, 4),
-    )
+    @lru_cache
+    def analyze(sentence: str, spans: tuple[Span, ...]):
+        if not spans:
+            prefix = _ENUMERATORS_RE.match(sentence)
+            numbers = _NUMBER_RE.findall(sentence, prefix.end() if prefix else 0)
+            return {
+                "sentence": sentence,
+                "supported": False,
+                "overlap_score": 0.0,
+                "best_match_passage_id": None,
+            }, numbers
+
+        cited = {}
+        pieces = []
+        pos = 0
+        for left, right in spans:
+            n = int(sentence[left + 1 : right - 1])
+            cited[n] = by_n[n]
+            pieces.append(sentence[pos:left])
+            pos = right
+        pieces.append(sentence[pos:])
+        content = "".join(pieces).strip()
+        grams = _ngrams(content)
+        best, best_id = 0, None
+        for n, passage in cited.items():
+            # 句子少於三字時須比對整段。短句直接找子字串可免建整段的集合。
+            if NGRAM_SIZE <= len(content) <= 32 and len(passage.text) <= 1024:
+                hits = sum(map(passage.text.__contains__, grams))
+            else:
+                hits = len(grams & passage_grams(n))
+            if hits > best:
+                best, best_id = hits, passage.id
+                if best == len(grams):
+                    break
+        overlap = best / len(grams) if grams else 0.0
+        supported = overlap >= SUPPORT_THRESHOLD
+        return {
+            "sentence": sentence,
+            "supported": supported,
+            "best_match_passage_id": best_id if supported else None,
+            "overlap_score": round(overlap, 4),
+        }, []
+
+    return analyze
 
 
 def _ngrams(text: str) -> set[str]:
@@ -174,6 +185,8 @@ def _entities(text: str) -> list[tuple[str, EntityKind]]:
 
     DATE 的各式樣互相重疊時（「民國115年1月1日」含「1月1日」）取最左、最長的那個。
     """
+    if not any(c in text for c in "億萬千%‰年月日-Q"):
+        return []
     dates: list[re.Match[str]] = []
     candidates = sorted((m for r in _DATE_RES for m in r.finditer(text)), key=lambda m: (m.start(), -m.end()))
     for m in candidates:

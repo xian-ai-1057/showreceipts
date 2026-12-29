@@ -191,87 +191,18 @@ const $ = (id) => document.getElementById(id);
 let turnCount = 0;
 let currentDocument = null;  // { name, blob, sample }：上傳模式送出的 Document
 
-// <markers-port>
-// markers.py 豁免區判定（_exempt_spans）的逐步移植：fenced code、inline code、連結網址、純網址裡的 [n] 不是
-// Citation Marker；豁免區以外的 [n] 都是後處理寫出的引用，n 對應 citations 裡的顯示編號。
-// Python 的 `^`、`$`、`\s`、`\d` 與 JS 不同，這裡改寫成等義的寫法；finditer(text, start, end) 看不到 end 之後的字，
-// 以 text.slice(0, end) 加 lastIndex 對應。tests/test_demo_page.py 用 node 拿這段和 Python 比對。
-const SPACE = String.raw`\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;  // str.isspace
-// 純網址停在空白或全形標點：東亞寬度 F、W 的標點（由 Python unicodedata 產生），加上 markers._FULLWIDTH_EXTRA。
-const FULLWIDTH_PUNCTUATION = String.raw`“”‘’…—～\u2329\u232a\u3001-\u3003\u3008-\u3011\u3014-\u301f\u3030\u303d\u30a0\u30fb\ufe10-\ufe19\ufe30-\ufe52\ufe54-\ufe61\ufe63\ufe68\ufe6a\ufe6b\uff01-\uff03\uff05-\uff0a\uff0c-\uff0f\uff1a\uff1b\uff1f\uff20\uff3b-\uff3d\uff3f\uff5b\uff5d\uff5f\uff60\u{16fe2}`;
-const URL_END_RE = new RegExp(`[${SPACE}${FULLWIDTH_PUNCTUATION}]`, "u");
-const FENCE_OPEN_RE = /(?<![^\n])[ \t]*(?:>[ \t]*|(?:[-*+]|\p{Nd}{1,9}[.)])[ \t]+)*(`{3,}(?=[^`\n]*(?![^\n]))|~{3,})/gu;
-const INLINE_CODE_RE = /(?<![`\\])(`+)(?!`)(?:(?!\n[ \t\r]*\n)[^])+?(?<!`)\1(?!`)/gu;
-const LINK_URL_RE = new RegExp(
-  String.raw`(?<=\]\()https?://(?:[^${SPACE}()]|\([^${SPACE}()]*\))*(?=[${SPACE})])` +
-  String.raw`|(?<=<)https?://[^${SPACE}<>]*(?=>)`, "gu");
-const URL_START_RE = /https?:\/\//gu;
-const MARKER_RE = /\[(\d+)\]/gu;
-
-function matchesIn(re, text, start, end) {
-  const scope = text.slice(0, end);
-  const found = [];
-  re.lastIndex = start;
-  for (let m; (m = re.exec(scope)) !== null;) found.push(m);
-  return found;
-}
-
-function gaps(spans, length) {
-  const edges = [0, ...spans.flat(), length];
-  return edges.filter((_, i) => i % 2 === 0).map((start, i) => [start, edges[2 * i + 1]]);
-}
-
-function search(re, text, start) {
-  re.lastIndex = start;
-  return re.exec(text);
-}
-
-function fencedCode(text) {
-  const blocks = [];
-  let end = 0;
-  for (let opening; (opening = search(FENCE_OPEN_RE, text, end));) {
-    const fence = opening[1];
-    const quotes = (opening[0].slice(0, -fence.length).match(/>/g) || []).length;
-    const close = new RegExp(String.raw`(?<![^\n])[ \t]*(?:>[ \t]*){${quotes}}${fence[0]}{${fence.length},}[ \t\r]*(?![^\n])`, "gu");
-    const closing = search(close, text, opening.index + opening[0].length);
-    end = closing ? closing.index + closing[0].length : text.length;
-    blocks.push([opening.index, end]);
-  }
-  return blocks;
-}
-
-function bareUrls(text, start, end) {
-  const urls = [];
-  const scope = text.slice(0, end);
-  for (let m; (m = search(URL_START_RE, scope, start));) {
-    let pos = m.index + m[0].length;
-    while (pos < end) {
-      const char = String.fromCodePoint(text.codePointAt(pos));
-      if (URL_END_RE.test(char)) break;
-      pos += char.length;
+// Python 的位置按 Unicode 字元計，瀏覽器的 slice 按 UTF-16 計。每個 [n] 自身都是 ASCII。
+function citationMarkers(text, spans) {
+  let point = 0, offset = 0;
+  return spans.map(([left, right]) => {
+    while (point < left) {
+      offset += text.codePointAt(offset) > 0xffff ? 2 : 1;
+      point++;
     }
-    urls.push([m.index, pos]);
-    start = pos;
-  }
-  return urls;
+    const end = offset + right - left;
+    return { start: offset, end, n: Number(text.slice(offset + 1, end - 1)) };
+  });
 }
-
-const spansOf = (re) => (text, start, end) => matchesIn(re, text, start, end).map((m) => [m.index, m.index + m[0].length]);
-
-function exemptSpans(text) {
-  let spans = fencedCode(text);
-  for (const find of [spansOf(INLINE_CODE_RE), spansOf(LINK_URL_RE), bareUrls]) {
-    const found = gaps(spans, text.length).flatMap(([start, end]) => find(text, start, end));
-    spans = [...spans, ...found].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  }
-  return spans;
-}
-
-function citationMarkers(text) {
-  return gaps(exemptSpans(text), text.length).flatMap(([start, end]) =>
-    matchesIn(MARKER_RE, text, start, end).map((m) => ({ start: m.index, end: m.index + m[0].length, n: Number(m[1]) })));
-}
-// </markers-port>
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -285,24 +216,19 @@ function showError(message) {
   $("error").hidden = false;
 }
 
-async function loadSample() {
+async function loadSample(mode) {
+  const upload = mode === "upload";
   try {
-    const response = await fetch(SAMPLE_URL);
+    const response = await fetch(upload ? SAMPLE_DOCUMENT_URL : SAMPLE_URL);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    $("passages-json").value = await response.text();
+    if (upload) {
+      $("document-file").value = "";
+      setDocument({ name: "lumen.md", blob: await response.blob(), sample: true });
+    } else {
+      $("passages-json").value = await response.text();
+    }
   } catch (error) {
-    showError(`無法載入 Lumen 樣本：${error.message}`);
-  }
-}
-
-async function loadSampleDocument() {
-  try {
-    const response = await fetch(SAMPLE_DOCUMENT_URL);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    $("document-file").value = "";
-    setDocument({ name: "lumen.md", blob: await response.blob(), sample: true });
-  } catch (error) {
-    showError(`無法載入範例 lumen.md：${error.message}`);
+    showError(`無法載入${upload ? "範例 lumen.md" : " Lumen 樣本"}：${error.message}`);
   }
 }
 
@@ -348,53 +274,36 @@ async function readSource() {
   }
 }
 
-async function previewSplit() {
+function post(body) {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/vnd.showreceipts.demo+json" },
+    body: JSON.stringify(body),
+  };
+}
+
+async function submit(event) {
+  event.preventDefault();
   $("error").hidden = true;
-  if (!currentDocument) {
-    showError("請先選擇要上傳的 Document。");
-    return;
-  }
+  const preview = event.currentTarget === $("preview-split");
+  const question = $("question").value.trim();
+  if (!preview) setBusy(true);
   try {
-    const response = await fetch("/split", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document: await documentPayload(currentDocument) }),
-    });
+    const source = await readSource();
+    const response = preview
+      ? await fetch("/split", post(source))
+      : await fetch("/answer", post({ question, ...source }));
     if (!response.ok) throw new Error(await errorMessage(response));
-    const passages = await response.json();
-    $("split-preview").replaceChildren(...passages.map((p) => el("li", {},
+    const result = await response.json();
+    if (!preview) return addTurn(question, result);
+    $("split-preview").replaceChildren(...result.map((p) => el("li", {},
       `${p.locator || "（無 Locator）"} · ${p.text.length} 字 · ${p.id}`,
     )));
     $("split-preview").hidden = false;
   } catch (error) {
     showError(error instanceof TypeError ? `無法連到 demo 後端：${error.message}` : error.message);
-  }
-}
-
-async function ask(event) {
-  event.preventDefault();
-  $("error").hidden = true;
-  const question = $("question").value.trim();
-  let source;
-  try {
-    source = await readSource();
-  } catch (error) {
-    showError(error.message);
-    return;
-  }
-  setBusy(true);
-  try {
-    const response = await fetch("/answer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, ...source }),
-    });
-    if (!response.ok) throw new Error(await errorMessage(response));
-    addTurn(question, await response.json());
-  } catch (error) {
-    showError(error instanceof TypeError ? `無法連到 demo 後端：${error.message}` : error.message);
   } finally {
-    setBusy(false);
+    if (!preview) setBusy(false);
   }
 }
 
@@ -440,19 +349,20 @@ function addTurn(question, cited) {
 function renderAnswer(cited) {
   const box = el("div", { class: "answer" });
   const text = cited.answer;
-  const { sentences, entities } = qualityRanges(cited);
-  const tokens = [...entities];
-  for (const { start, end, n } of citationMarkers(text)) {
-    const citation = cited.citations.find((c) => c.n === n);
+  const { sentences, entities: tokens } = qualityRanges(cited);
+  for (const { start, end, n } of citationMarkers(text, cited.marker_spans)) {
+    const citation = cited.citations[n - 1];
     if (!citation) continue;
     tokens.push({ start, end, render: () => markerButton(text.slice(start, end), citation) });
   }
   tokens.sort((a, b) => a.start - b.start);
   // text[from:to) 轉成節點；只放完全落在範圍內的 token，跨界的照純文字顯示。
+  let cursor = 0;
   const inline = (from, to) => {
     const nodes = [];
     let pos = from;
-    for (const token of tokens) {
+    while (cursor < tokens.length && tokens[cursor].start < to) {
+      const token = tokens[cursor++];
       if (token.start < pos || token.end > to) continue;
       nodes.push(text.slice(pos, token.start), token.render());
       pos = token.end;
@@ -575,18 +485,19 @@ function showPassage({ n, passage }, button) {
   $("sidebar").scrollIntoView({ block: "nearest" });
 }
 
-$("ask-form").addEventListener("submit", ask);
-$("load-sample").addEventListener("click", loadSample);
-$("load-lumen-md").addEventListener("click", loadSampleDocument);
-$("preview-split").addEventListener("click", previewSplit);
+$("ask-form").addEventListener("submit", submit);
+for (const [id, mode] of [["load-sample", "paste"], ["load-lumen-md", "upload"]]) {
+  $(id).addEventListener("click", () => loadSample(mode));
+  loadSample(mode);
+}
+$("preview-split").addEventListener("click", submit);
 $("document-file").addEventListener("change", (event) => {
   const [file] = event.target.files;
   setDocument(file ? { name: file.name, blob: file, sample: false } : null);
 });
 document.querySelectorAll('input[name="mode"]').forEach((radio) => radio.addEventListener("change", switchMode));
 setDocument(null);
-loadSampleDocument();
-loadSample();
+
 </script>
 </body>
 </html>

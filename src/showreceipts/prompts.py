@@ -2,7 +2,7 @@
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from .config import ShowReceiptsConfig
 from .models import Passage
@@ -26,9 +26,7 @@ DEFAULT_USER_PROMPT_TEMPLATE = """【參考資料】
 
 【回答】"""
 
-_USER_REQUIRED = ("context_blocks", "question")
-_BLOCK_REQUIRED = ("n", "text")
-
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
 log = logging.getLogger(__name__)
 
 
@@ -36,44 +34,35 @@ def build_prompt(
     question: str, passages: Sequence[Passage], config: ShowReceiptsConfig | None = None
 ) -> tuple[str, str]:
     """`passages` 去重後依給定順序編 1..M，與 answer() 的編號一致。"""
-    config = config or ShowReceiptsConfig()
-    if config.system_prompt is not None:
-        system = config.system_prompt
-    else:
-        system = DEFAULT_SYSTEM_PROMPT_TEMPLATE.replace("{language}", config.language)
-
-    block_template = config.passage_block_template
-    if block_template is not None:
-        _warn_missing("passage_block_template", block_template, _BLOCK_REQUIRED)
-    numbered = enumerate(dedupe(passages), start=1)
-    context_blocks = "\n".join(_block(n, p, block_template) for n, p in numbered)
-
-    user_template = config.user_prompt_template
-    if user_template is None:
-        user_template = DEFAULT_USER_PROMPT_TEMPLATE
-    else:
-        _warn_missing("user_prompt_template", user_template, _USER_REQUIRED)
-    user = _substitute(user_template, {"context_blocks": context_blocks, "question": question})
-    return system, user
+    return _build_prompt(question, dedupe(passages), config or ShowReceiptsConfig())
 
 
-def _block(n: int, passage: Passage, template: str | None) -> str:
-    if template is not None:
-        values = {"n": str(n), "source": passage.source, "locator": passage.locator, "text": passage.text}
-        return _substitute(template, values)
-    head = f"[{n}] 來源: {passage.source}"
-    if passage.locator:
-        head += f"（{passage.locator}）"
-    return f"{head}\n{passage.text}\n"
+def _build_prompt(question: str, passages: Sequence[Passage], config: ShowReceiptsConfig) -> tuple[str, str]:
+    system = config.system_prompt
+    if system is None:
+        system = DEFAULT_SYSTEM_PROMPT_TEMPLATE.format(language=config.language)
+    block = config.passage_block_template
+    user = config.user_prompt_template
+    for name, template, required in (
+        ("passage_block_template", block, ("n", "text")),
+        ("user_prompt_template", user, ("context_blocks", "question")),
+    ):
+        if template is not None:
+            for key in required:
+                if "{" + key + "}" not in template:
+                    log.warning("%s has no {%s} placeholder", name, key)
+
+    blocks = []
+    for n, p in enumerate(passages, 1):
+        if block is None:
+            locator = f"（{p.locator}）" if p.locator else ""
+            blocks.append(f"[{n}] 來源: {p.source}{locator}\n{p.text}\n")
+        else:
+            blocks.append(_substitute(block, n=str(n), source=p.source, locator=p.locator, text=p.text))
+    values = {"context_blocks": "\n".join(blocks), "question": question}
+    return system, DEFAULT_USER_PROMPT_TEMPLATE.format(**values) if user is None else _substitute(user, **values)
 
 
-def _substitute(template: str, values: Mapping[str, str]) -> str:
-    # 單趟替換：代入的值裡若出現 {question} 等字樣，不會被再次替換；其他大括號原樣保留。
-    pattern = re.compile(r"\{(" + "|".join(values) + r")\}")
-    return pattern.sub(lambda m: values[m[1]], template)
-
-
-def _warn_missing(field: str, template: str, placeholders: Sequence[str]) -> None:
-    for name in placeholders:
-        if "{" + name + "}" not in template:
-            log.warning("%s has no {%s} placeholder", field, name)
+def _substitute(template: str, **values: str) -> str:
+    # 單趟替換，保留未知欄位與 JSON 大括號。
+    return _PLACEHOLDER.sub(lambda m: values.get(m[1], m[0]), template)

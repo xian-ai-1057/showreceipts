@@ -10,16 +10,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from pydantic import TypeAdapter
-
 from .config import ShowReceiptsConfig
 from .generators import Generator, GeneratorError, OpenAICompatGenerator
-from .models import Passage
+from .models import PASSAGE_LIST, Passage
 from .pipeline import answer, postprocess
 from .selector import select
 from .splitter import split
-
-_PASSAGE_LIST = TypeAdapter(list[Passage])
 
 
 def main(argv: Sequence[str] | None = None, *, generator: Generator | None = None) -> int:
@@ -60,7 +56,7 @@ def _env_temperature() -> float | None:
 
 def _split(args: argparse.Namespace) -> str:
     passages = split(args.document, target_chars=args.target_chars, source=args.source)
-    return _PASSAGE_LIST.dump_json(passages, indent=2).decode()
+    return PASSAGE_LIST.dump_json(passages, indent=2).decode()
 
 
 def _answer(args: argparse.Namespace) -> str:
@@ -80,7 +76,7 @@ def _postprocess(args: argparse.Namespace) -> str:
 
 
 def _load_passages(path: str) -> list[Passage]:
-    return _PASSAGE_LIST.validate_json(Path(path).read_bytes())
+    return PASSAGE_LIST.validate_json(Path(path).read_bytes())
 
 
 def _parser() -> argparse.ArgumentParser:

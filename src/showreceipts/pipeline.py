@@ -6,9 +6,9 @@ from collections.abc import Mapping, Sequence
 from . import markers
 from .config import ShowReceiptsConfig
 from .generators import Generator
-from .models import Citation, CitedAnswer, Passage
+from .models import CITATION_LIST, CitedAnswer, Passage
 from .passages import dedupe
-from .prompts import build_prompt
+from .prompts import _build_prompt
 from .quality import build_quality_report
 
 log = logging.getLogger(__name__)
@@ -21,20 +21,27 @@ def answer(
     *,
     config: ShowReceiptsConfig | None = None,
 ) -> CitedAnswer:
+    return answer_with_spans(question, passages, generator, config)[0]
+
+
+def answer_with_spans(
+    question: str, passages: Sequence[Passage], generator: Generator, config: ShowReceiptsConfig | None
+) -> tuple[CitedAnswer, list[tuple[int, int]]]:
+    """Demo 需要原始判定的位置，公開 CitedAnswer JSON 仍維持原本的欄位。"""
     if not callable(generator):
         raise TypeError(f"generator must be callable, got {type(generator).__name__}")
     config = config or ShowReceiptsConfig()
     unique = dedupe(passages)
     if not unique:
         log.info("no passages; returning the No-Answer Reply without calling the generator")
-        return _no_answer_reply(config, raw_answer="")
-    system_prompt, user_prompt = build_prompt(question, unique, config)
+        return CitedAnswer(answer=config.no_answer_reply, raw_answer=""), []
+    system_prompt, user_prompt = _build_prompt(question, unique, config)
     log.info("calling generator with %d passages", len(unique))
     log.debug("system prompt:\n%s\nuser prompt:\n%s", system_prompt, user_prompt)
     raw_answer = generator(system_prompt, user_prompt)
     if not isinstance(raw_answer, str):
         raise TypeError(f"generator returned {type(raw_answer).__name__}, expected str")
-    return _finalize(raw_answer, unique, {n: p for n, p in enumerate(unique, start=1)}, config)
+    return _finalize(raw_answer, unique, dict(enumerate(unique, 1)), config)
 
 
 def postprocess(
@@ -43,23 +50,21 @@ def postprocess(
     config = config or ShowReceiptsConfig()
     unique = dedupe(passages)
     if not unique:
-        return _no_answer_reply(config, raw_answer=answer_text)
-    first = {p.id: p for p in unique}
-    numbering = {i + config.input_marker_base: first[p.id] for i, p in enumerate(passages)}
-    return _finalize(answer_text, unique, numbering, config)
-
-
-def _no_answer_reply(config: ShowReceiptsConfig, *, raw_answer: str) -> CitedAnswer:
-    return CitedAnswer(answer=config.no_answer_reply, raw_answer=raw_answer)
+        return CitedAnswer(answer=config.no_answer_reply, raw_answer=answer_text)
+    if len(unique) != len(passages):
+        first = {p.id: p for p in unique}
+        passages = [first[p.id] for p in passages]
+    numbering = dict(enumerate(passages, config.input_marker_base))
+    return _finalize(answer_text, unique, numbering, config)[0]
 
 
 def _finalize(
     raw_answer: str, passages: list[Passage], numbering: Mapping[int, Passage], config: ShowReceiptsConfig
-) -> CitedAnswer:
+) -> tuple[CitedAnswer, list[tuple[int, int]]]:
     """`passages` 是去重後的非空清單；`numbering` 把答案中的編號對到其中的 Passage。"""
     resolved = markers.resolve(raw_answer, numbering)
     text = resolved.answer if resolved.answer.strip() else ""
-    citations = [Citation(n=i, passage=p) for i, p in enumerate(resolved.cited, start=1)]
+    citations = CITATION_LIST.validate_python({"n": i, "passage": p} for i, p in enumerate(resolved.cited, 1))
     report = None
     if config.enable_quality_report:
         try:
@@ -67,7 +72,7 @@ def _finalize(
         except Exception:
             # Quality Report 只回報、不攔截：建構失敗時照常回傳答案。
             log.warning("quality report failed; returning the answer without it", exc_info=True)
-    return CitedAnswer(
+    result = CitedAnswer(
         answer=text,
         raw_answer=raw_answer,
         citations=citations,
@@ -75,3 +80,4 @@ def _finalize(
         fabricated_markers=resolved.fabricated,
         quality_report=report,
     )
+    return result, resolved.marker_spans

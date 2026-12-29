@@ -94,3 +94,23 @@ def test_select_over_budget_drops_later_duplicates_and_stays_within_budget() -> 
 def test_select_negative_budget_raises() -> None:
     with pytest.raises(ValueError, match="budget"):
         select("保費", [FEE], -1)
+
+
+@pytest.mark.parametrize("question", ["aa", "aa " + "".join(chr(0x4E00 + i) for i in range(80))])
+def test_select_overlapping_bigrams_counted_for_short_and_long_questions(question: str) -> None:
+    a = _passage("a", "aaab")
+    b = _passage("b", "aaaa")
+    assert select(question, [a, b], 4) == [b]
+
+
+def test_select_single_character_requires_whole_word() -> None:
+    embedded = _passage("embedded", "正卡")
+    isolated = _passage("isolated", "卡！")
+    assert select("卡", [embedded, isolated], 2) == [isolated]
+
+
+def test_select_identical_text_keeps_separate_ids_and_updates_when_edited() -> None:
+    passages = [_passage(str(i), "正卡年費") for i in range(3)]
+    assert select("年費", passages, 8) == passages[:2]
+    passages[0].text = "一般消費"
+    assert select("年費", passages, 8) == passages[1:]

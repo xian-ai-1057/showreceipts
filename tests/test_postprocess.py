@@ -103,3 +103,13 @@ def test_postprocess_only_fabricated_markers_returns_empty_string() -> None:
 def test_postprocess_non_passage_element_raises_type_error_naming_index() -> None:
     with pytest.raises(TypeError, match=r"passages\[0\]"):
         postprocess("甲 [1]", [{"id": "a", "text": "t", "source": "s"}])
+
+
+def test_postprocess_many_overlapping_ranges_keep_order_and_flag_partial_group() -> None:
+    passages = _passages(*(str(i) for i in range(1, 10001)))
+    raw = "甲 [9999-10001]。乙 [9998-9999]。丙 [10000-9999]。"
+    cited = postprocess(raw, passages)
+    assert cited.answer == "甲 [1][2]。乙 [3][1]。丙。"
+    assert [c.passage.id for c in cited.citations] == ["9999", "10000", "9998"]
+    assert cited.fabricated_markers == ["[9999-10001]", "[10000-9999]"]
+    assert cited.quality_report is not None

@@ -11,51 +11,36 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
-from showreceipts import (
-    CitedAnswer,
-    Generator,
-    GeneratorError,
-    Passage,
-    ShowReceiptsConfig,
-    answer,
-    postprocess,
-    select,
-    split,
-)
+from showreceipts import CitedAnswer, Generator, GeneratorError, Passage, ShowReceiptsConfig, postprocess, select, split
 from showreceipts.cli import default_generator
+from showreceipts.pipeline import answer_with_spans
+
+DEMO_JSON = "application/vnd.showreceipts.demo+json"
 
 INDEX_HTML = Path(__file__).parent / "index.html"
 LUMEN_PASSAGES = Path(__file__).parents[1] / "data" / "lumen_passages.json"
 LUMEN_MD = Path(__file__).parents[1] / "data" / "lumen.md"
 
 
-class PostprocessRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class PostprocessRequest(BaseModel, extra="forbid"):
     answer_text: str
     passages: list[Passage]
     config: ShowReceiptsConfig | None = None
 
 
-class DocumentPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class DocumentPayload(BaseModel, extra="forbid"):
     filename: str
     data_base64: str
 
 
-class SplitRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class SplitRequest(BaseModel, extra="forbid"):
     document: DocumentPayload
     target_chars: int = Field(default=500, ge=1)
 
 
-class AnswerRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class AnswerRequest(BaseModel, extra="forbid"):
     question: str
     passages: list[Passage] | None = None
     document: DocumentPayload | None = None
@@ -105,11 +90,14 @@ def create_app(generator: Generator | None = None) -> FastAPI:
     def split_endpoint(request: SplitRequest) -> list[Passage]:
         return _split_document(request.document, target_chars=request.target_chars)
 
-    @app.post("/answer")
-    def answer_endpoint(request: AnswerRequest) -> CitedAnswer:
+    @app.post("/answer", response_model=CitedAnswer)
+    def answer_endpoint(request: AnswerRequest, http: Request) -> CitedAnswer | JSONResponse:
         passages = _split_document(request.document) if request.document else request.passages
         selected = select(request.question, passages, request.budget)
-        return answer(request.question, selected, generator, config=request.config)
+        cited, spans = answer_with_spans(request.question, selected, generator, request.config)
+        if http.headers.get("accept") == DEMO_JSON:
+            return JSONResponse({**cited.model_dump(mode="json"), "marker_spans": spans}, media_type=DEMO_JSON)
+        return cited
 
     @app.post("/postprocess")
     def postprocess_endpoint(request: PostprocessRequest) -> CitedAnswer:

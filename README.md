@@ -246,6 +246,8 @@ uv run showreceipts postprocess --passages data/lumen_passages.json --answer-fil
 
 錯誤時回應本文都是 `{"detail": ...}`：`GeneratorError` 回 502，輸入錯誤回 422（包括驗證失敗、不支援的格式、缺 extra）。`GET /` 是 demo 頁面，`/docs` 是 FastAPI 自動產生的 API 文件頁，可以直接試打端點。測試或嵌入時，可用 `create_app(generator=你的函式)` 建立 app。
 
+Demo 頁面請求 `/answer` 時指定 `Accept: application/vnd.showreceipts.demo+json`。這個格式多回傳 `marker_spans`，每個 `[start, end]` 以 Unicode 字元計，從 0 起算，不含 end。前端可直接在這些位置建立引用按鈕，避免刪除錯誤引用後重新判讀 Markdown。一般 JSON 請求的欄位與 Python API 相同。
+
 ## 自訂
 
 `answer` 與 `postprocess` 都接受 `config=ShowReceiptsConfig(...)`。設定物件是 frozen 的，HTTP 端點收的 `config` 也是同一個 JSON。
@@ -307,6 +309,23 @@ uv run --all-extras pytest -q     # 全部離線，模型一律用假 Generator�
 ```
 
 需要真模型的測試標 `requires_ollama`，預設不執行，用 `-m requires_ollama` 才會跑。demo 前端除了 `[n]` 判定與 Python 的比對（`tests/test_demo_page.py`）之外，以手動 UAT 驗收，結果記在 [docs/uat-v1.md](docs/uat-v1.md)。給 Claude Code 的專案規則見 [CLAUDE.md](CLAUDE.md)。
+
+### 離線效能比較
+
+在同一台機器上，用同一個 Python 環境比較兩份原始碼。下列指令將基準版匯出到新目錄，不切換分支。
+
+```bash
+baseline=$(mktemp -d)
+git archive d7b224d src | tar -x -C "$baseline"
+uv run --all-extras python benchmarks/compare.py "$baseline"
+```
+
+加上 `--quick` 可略過兩組大量引用壓力測試。完整比較在舊版上可能需要數分鐘。
+
+- 每組在計時範圍外核對兩版輸出的完整 JSON 雜湊。報表列出每次呼叫的中位毫秒數和倍率。一般案例量五輪，大量引用案例量三輪。
+- `offline` 從記憶體中的文件位元組開始，涵蓋切段、選段、組裝提示詞、固定的 Generator 回覆、引用處理與 Quality Report。讀檔、模型推論、網路傳輸和結果序列化不計時。
+- `lumen` 使用原始樣本。`100x` 重複樣本 100 次，`100 varied` 另為各份標題加上不同序號。這兩組用預設 12,000 字預算。
+- `offline/bulk` 模擬大量短紀錄，25,000 筆各 15 字，切段上限 16 字，預算 360,000 字。固定答案分 240 組引用 24,000 段。這是測試大量引用的極端案例，不能用來推估一般問答速度。
 
 ## 文件
 

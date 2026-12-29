@@ -282,3 +282,32 @@ def test_quality_answer_of_5000_cited_sentences_under_500ms() -> None:
 
     assert len(cited.quality_report.sentence_supports) == 5000
     assert elapsed < 0.5
+
+
+@pytest.mark.parametrize("length", [1, 2, 3, 32, 33, 1024, 1025])
+def test_quality_short_and_long_passages_match_reference_trigrams(length: int) -> None:
+    text = ("甲乙丙丁" * 300)[:length]
+    passage = _passage("p", text)
+    raw = "\n".join(f"{content}[1]" for content in ("甲", "甲乙", "甲乙丙", "丙丁甲乙甲" * 9))
+    result = postprocess(raw, [passage])
+
+    def grams(value):
+        return {value[i : i + 3] for i in range(max(1, len(value) - 2))}
+
+    for support in result.quality_report.sentence_supports:
+        content = grams(support.sentence.removesuffix("[1]"))
+        overlap = len(content & grams(text)) / len(content)
+        assert support.overlap_score == round(overlap, 4)
+        assert support.supported == (overlap >= 0.15)
+
+
+def test_quality_repeated_sentence_scores_follow_citation_order_and_are_independent() -> None:
+    passages = [_passage(pid, "年費 500 元") for pid in ("a", "b")]
+    raw = "年費 500 元[1][2]\n年費 500 元[2][1]\n年費 500 元[1][2]"
+    supports = postprocess(raw, passages).quality_report.sentence_supports
+
+    assert [s.best_match_passage_id for s in supports] == ["a", "b", "a"]
+    assert supports[0] == supports[2]
+    assert supports[0] is not supports[2]
+    passages[0].text = "無"
+    assert postprocess(raw, passages).quality_report.sentence_supports[0].best_match_passage_id == "b"
