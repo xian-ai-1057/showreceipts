@@ -20,10 +20,8 @@ log = logging.getLogger(__name__)
 
 def from_rerank_response(data: Any) -> list[Passage]:
     if isinstance(data, Mapping):
-        items = data["data"] if "data" in data and "context_id" not in data else [data]
-    else:
-        items = data
-    return [_rerank_passage(i, item) for i, item in enumerate(items)]
+        data = data["data"] if "data" in data and "context_id" not in data else [data]
+    return [_rerank_passage(i, item) for i, item in enumerate(data)]
 
 
 def _rerank_passage(i: int, item: Mapping[str, Any]) -> Passage:
@@ -77,6 +75,6 @@ def _content_hash(source: str, text: str) -> str:
 
 def _first_present(*values: Any) -> str | None:
     for value in values:
-        if value is not None and str(value):
-            return str(value)
+        if value is not None and (text := str(value)):
+            return text
     return None

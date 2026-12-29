@@ -1,7 +1,7 @@
 """postprocess 與 answer 的流程；兩者都經由 `_finalize` 把原始答案收成 Cited Answer。"""
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from . import markers
 from .config import ShowReceiptsConfig
@@ -12,6 +12,7 @@ from .prompts import _build_prompt
 from .quality import build_quality_report
 
 log = logging.getLogger(__name__)
+_DEFAULT_CONFIG = ShowReceiptsConfig()
 
 
 def answer(
@@ -30,7 +31,7 @@ def answer_with_spans(
     """Demo 需要原始判定的位置，公開 CitedAnswer JSON 仍維持原本的欄位。"""
     if not callable(generator):
         raise TypeError(f"generator must be callable, got {type(generator).__name__}")
-    config = config or ShowReceiptsConfig()
+    config = config or _DEFAULT_CONFIG
     unique = dedupe(passages)
     if not unique:
         log.info("no passages; returning the No-Answer Reply without calling the generator")
@@ -41,28 +42,29 @@ def answer_with_spans(
     raw_answer = generator(system_prompt, user_prompt)
     if not isinstance(raw_answer, str):
         raise TypeError(f"generator returned {type(raw_answer).__name__}, expected str")
-    return _finalize(raw_answer, unique, dict(enumerate(unique, 1)), config)
+    return _finalize(raw_answer, unique, config)
 
 
 def postprocess(
     answer_text: str, passages: Sequence[Passage], *, config: ShowReceiptsConfig | None = None
 ) -> CitedAnswer:
-    config = config or ShowReceiptsConfig()
+    config = config or _DEFAULT_CONFIG
     unique = dedupe(passages)
     if not unique:
         return CitedAnswer(answer=config.no_answer_reply, raw_answer=answer_text)
+    order = unique
     if len(unique) != len(passages):
         first = {p.id: p for p in unique}
-        passages = [first[p.id] for p in passages]
-    numbering = dict(enumerate(passages, config.input_marker_base))
-    return _finalize(answer_text, unique, numbering, config)[0]
+        order = [first[p.id] for p in passages]
+    return _finalize(answer_text, unique, config, order)[0]
 
 
 def _finalize(
-    raw_answer: str, passages: list[Passage], numbering: Mapping[int, Passage], config: ShowReceiptsConfig
+    raw_answer: str, passages: list[Passage], config: ShowReceiptsConfig, original: Sequence[Passage] | None = None
 ) -> tuple[CitedAnswer, list[tuple[int, int]]]:
-    """`passages` 是去重後的非空清單；`numbering` 把答案中的編號對到其中的 Passage。"""
-    resolved = markers.resolve(raw_answer, numbering)
+    """answer 按提示詞順序從 1 編號；postprocess 按原始位置和設定的起點。"""
+    order, base = (passages, 1) if original is None else (original, config.input_marker_base)
+    resolved = markers.resolve(raw_answer, order, base=base)
     text = resolved.answer if resolved.answer.strip() else ""
     citations = CITATION_LIST.validate_python({"n": i, "passage": p} for i, p in enumerate(resolved.cited, 1))
     report = None

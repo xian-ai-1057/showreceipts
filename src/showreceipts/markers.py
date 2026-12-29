@@ -11,13 +11,13 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
-from functools import cached_property
+from functools import lru_cache
 from typing import NamedTuple
 
 from .models import Passage
 
 _GROUP_CHARS = r" \t,，、\-–~～"
-_GROUP_RE = re.compile(rf"\[((?:[{_GROUP_CHARS}]*\d)+[{_GROUP_CHARS}]*)\]")
+_GROUP_RE = re.compile(rf"\[(?=[{_GROUP_CHARS}]*\d)[\d{_GROUP_CHARS}]+\]")
 _ITEM_SPLIT_RE = re.compile(r"[,，、]")
 _RANGE_RE = re.compile(r"(\d+)[ \t]*[-–~～][ \t]*(\d+)")
 _MAX_DIGITS = 9
@@ -48,27 +48,90 @@ class Resolved(NamedTuple):
     marker_spans: list[tuple[int, int]]
 
 
-def resolve(text: str, numbering: Mapping[int, Passage]) -> Resolved:
-    """把答案中的 marker 群組依 `numbering` 對到 Passage，改寫成首次出現順序的 `[n]`。
-
-    `cited[i]` 是顯示編號 `i + 1` 對應的 Passage。含 Fabricated Marker 的群組以原字串記入
-    `fabricated`；整組對不到時從答案刪除。豁免區原樣保留，只改寫豁免區之間的文字。
-    `marker_spans` 是改寫後每個 `[n]` 在答案中的位置，依序排列。
-    """
-    renumberer = _Renumberer(numbering, text)
+def resolve(text: str, numbering: Mapping[int, Passage] | Sequence[Passage], *, base: int = 0) -> Resolved:
+    """按首次引用順序編號，僅改寫豁免區之間的群組，回傳處理後的答案及每個標記的位置。"""
+    opening, closing, deleted = _unused_private_use_chars(text)
     if "[" not in text or "]" not in text:
         return Resolved(text, [], [], [])
-    pieces: list[str] = []
+    cited: list[Passage] = []
+    display: dict[str, str] = {}
+    fabricated: dict[str, None] = {}
+    # 連續位置可直接用 range。外部傳入稀疏編號表時才需要排序。
+    positions = numbering.keys() if isinstance(numbering, Mapping) else range(len(numbering))
+    keys = positions if isinstance(positions, range) else sorted(positions)
+
+    def marker(passage: Passage) -> str:
+        if passage.id not in display:
+            cited.append(passage)
+            display[passage.id] = f"{opening}{len(cited)}{closing}"
+        return display[passage.id]
+
+    @lru_cache
+    def group(raw: str) -> str:
+        written = []
+        for item in _ITEM_SPLIT_RE.split(raw[1:-1]):
+            item = item.strip(_SPACES)
+            if not item:
+                continue
+            if item.isdecimal():
+                n = _to_int(item) - base
+                if n != math.inf and n in positions:
+                    written.append(marker(numbering[n]))
+                    continue
+            elif match := _RANGE_RE.fullmatch(item):
+                low, high = _to_int(match[1]) - base, _to_int(match[2]) - base
+                # 只展開實際存在的編號，避免模型給的範圍過大。
+                hits = keys[bisect_left(keys, low) : bisect_right(keys, high)]
+                written.extend(marker(numbering[k]) for k in hits)
+                if hits and len(hits) == high - low + 1:
+                    continue
+            fabricated.setdefault(raw)
+        return "".join(written) or deleted
+
+    pieces = []
     pos = 0
-    for start, end in _exempt_spans(text):
-        pieces += [renumberer.rewrite(text[pos:start]), text[start:end]]
+    for start, end in itertools.chain(_exempt_spans(text), [(len(text), len(text))]):
+        part = text[pos:start]
+        if "[" in part:
+            part = _GROUP_RE.sub(lambda m: group(m[0]), part)
+            if deleted in part:
+                part = _remove_invalid(part, deleted, fabricated)
+        pieces.extend((part, text[start:end]))
         pos = end
-    pieces.append(renumberer.rewrite(text[pos:]))
+    # 私用區暫代符號與方括號同長，換回方括號不會移動位置。
     written = "".join(pieces)
-    # 暫代符號與方括號都是單一字元，換回方括號不會移動位置。
-    spans = [m.span() for m in re.finditer(rf"{renumberer.open}\d+{renumberer.close}", written)]
-    answer = written.replace(renumberer.open, "[").replace(renumberer.close, "]")
-    return Resolved(answer, renumberer.cited, list(renumberer.fabricated), spans)
+    spans = [m.span() for m in re.finditer(rf"{opening}\d+{closing}", written)]
+    return Resolved(written.replace(opening, "[").replace(closing, "]"), cited, list(fabricated), spans)
+
+
+def _remove_invalid(text: str, deleted: str, fabricated: dict[str, None]) -> str:
+    # 合併相連的刪除位置與空白，標點前全刪，兩側都有空白時只留第一字。
+    cleanup = re.compile(rf"(?<![ \t])[ \t]*{deleted}[ \t{deleted}]*").sub
+
+    def spaces(match: re.Match[str]) -> str:
+        if match.string[match.end() : match.end() + 1] in _PUNCTUATION:
+            return ""
+        run = match[0].strip(deleted)
+        return run[:1] if deleted in run else run
+
+    text = cleanup(spaces, text)
+    if not _GROUP_RE.search(text):
+        return text
+    # 刪除後才拼出的群組不算引用。從內向外收合，保留原本由左至右的刪除順序。
+    pieces, opens = [], []
+    for part in re.split(r"([\[\]])", text):
+        if part == "[":
+            opens.append(len(pieces))
+        pieces.append(part)
+        if part == "]" and opens:
+            start = opens.pop()
+            group = cleanup(spaces, "".join(pieces[start:]))
+            if _GROUP_RE.fullmatch(group):
+                fabricated.setdefault(group)
+                pieces[start:] = [deleted]
+            else:
+                opens.clear()  # 外層包含未刪除的方括號，不可能拼成數字群組。
+    return cleanup(spaces, "".join(pieces))
 
 
 def _exempt_spans(text: str) -> list[tuple[int, int]]:
@@ -90,6 +153,11 @@ def gaps(spans: Sequence[tuple[int, int]], length: int) -> Iterator[tuple[int, i
     yield pos, length
 
 
+@lru_cache
+def _fence_close(quotes: int, char: str, width: int) -> re.Pattern[str]:
+    return re.compile(rf"^[ \t]*(?:>[ \t]*){{{quotes}}}{char}{{{width},}}[ \t\r]*$", re.M)
+
+
 def fenced_code(text: str) -> list[tuple[int, int]]:
     """收尾行的引言層數和 fence 字元須相同，長度不可短於開頭。"""
     if "```" not in text and "~~~" not in text:
@@ -98,8 +166,7 @@ def fenced_code(text: str) -> list[tuple[int, int]]:
     end = 0
     while opening := FENCE_OPEN_RE.search(text, end):
         fence = opening[1]
-        quotes = opening[0].count(">")
-        close = re.compile(rf"^[ \t]*(?:>[ \t]*){{{quotes}}}{fence[0]}{{{len(fence)},}}[ \t\r]*$", re.M)
+        close = _fence_close(opening[0].count(">"), fence[0], len(fence))
         closing = close.search(text, opening.end())
         end = closing.end() if closing else len(text)
         blocks.append((opening.start(), end))
@@ -124,59 +191,6 @@ def _ends_url(char: str) -> bool:
     return fullwidth and unicodedata.category(char).startswith("P")
 
 
-class _Renumberer:
-    def __init__(self, numbering: Mapping[int, Passage], text: str) -> None:
-        self.numbering = numbering
-        # 改寫後的 marker 以 open/close 暫代方括號，被刪的群組先換成 deleted。
-        self.open, self.close, self.deleted = _unused_private_use_chars(text)
-        self.display: dict[str, str] = {}
-        self.cited: list[Passage] = []
-        self.fabricated: dict[str, None] = {}
-
-    def rewrite(self, text: str) -> str:
-        if "[" not in text:
-            return text
-        text = _GROUP_RE.sub(self._replace_group, text)
-        if self.deleted not in text:
-            return text
-        text = _remove_deleted(text, self.deleted)
-        # 改寫後的 marker 已換成私用區字元，此時還比對得到的群組都是刪除後前後拼接出來的。
-        while spliced := _GROUP_RE.search(text):
-            self.fabricated.setdefault(spliced[0])
-            text = _remove_deleted(text[: spliced.start()] + self.deleted + text[spliced.end() :], self.deleted)
-        return text
-
-    @cached_property
-    def keys(self) -> list[int]:
-        return sorted(self.numbering)
-
-    def _replace_group(self, m: re.Match[str]) -> str:
-        written = []
-        for item in _ITEM_SPLIT_RE.split(m[1]):
-            item = item.strip(_SPACES)
-            if not item:
-                continue
-            if item.isdecimal():
-                if (passage := self.numbering.get(_to_int(item))) is not None:
-                    written.append(self._display(passage))
-                    continue
-            elif match := _RANGE_RE.fullmatch(item):
-                low, high = _to_int(match[1]), _to_int(match[2])
-                # 在已排序的編號中找交集，不展開模型給的巨大範圍。
-                hits = self.keys[bisect_left(self.keys, low) : bisect_right(self.keys, high)]
-                written.extend(self._display(self.numbering[k]) for k in hits)
-                if hits and len(hits) == high - low + 1:
-                    continue
-            self.fabricated.setdefault(m[0])
-        return "".join(written) or self.deleted
-
-    def _display(self, passage: Passage) -> str:
-        if passage.id not in self.display:
-            self.cited.append(passage)
-            self.display[passage.id] = f"{self.open}{len(self.cited)}{self.close}"
-        return self.display[passage.id]
-
-
 def _unused_private_use_chars(text: str) -> list[str]:
     if not any(c in text for c in "\ue000\ue001\ue002"):
         return list("\ue000\ue001\ue002")
@@ -194,21 +208,3 @@ def _to_int(digits: str) -> int | float:
         return int(digits)
     significant = "".join(str(unicodedata.decimal(d)) for d in digits).lstrip("0")
     return math.inf if len(significant) > _MAX_DIGITS else int(significant or "0")
-
-
-def _remove_deleted(text: str, deleted: str) -> str:
-    """拿掉代表刪除處的 `deleted` 字元，只在刪除處清理空白。
-
-    刪除處兩側的半形空白與 tab 相接成一串：後面接著標點時整串去掉；否則兩側都有空白時只留
-    第一個字元，只有一側有空白時不動。換行與全形空白不動。
-    """
-    pieces = text.split(deleted)
-    out = pieces[0]
-    for after in pieces[1:]:
-        rest = after.lstrip(_SPACES)
-        if rest[:1] in _PUNCTUATION:
-            out, after = out.rstrip(_SPACES), rest
-        elif out.endswith(tuple(_SPACES)) and after.startswith(tuple(_SPACES)):
-            out, after = out[: len(out.rstrip(_SPACES)) + 1], rest
-        out += after
-    return out

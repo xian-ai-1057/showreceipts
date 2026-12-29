@@ -57,9 +57,11 @@ def cases(sr, quick, word):
         chosen = sr.select("費用", parts, budget=24000 * 15)
         return sr.answer("費用", chosen, lambda system, user: summary)
 
-    def offline(document=doc):
-        return sr.answer(query, sr.select(query, sr.split(document)), lambda system, user: raw)
+    def offline(document=doc, question=query, reply=raw):
+        return sr.answer(question, sr.select(question, sr.split(document)), lambda system, user: reply)
 
+    long_question = "".join(chr(0x4E00 + i) for i in range(2500)) + query
+    nested = "年費 " + "[" * 2500 + "[99]" + "1]" * 2500 + "。"
     cases = {
         "split/lumen": lambda: sr.split(doc),
         "split/100x": lambda: sr.split(long_doc),
@@ -70,6 +72,8 @@ def cases(sr, quick, word):
         "offline/lumen": offline,
         "postprocess/2000 sentences": lambda: sr.postprocess(repeated, passages),
         "offline/unique text": lambda: offline(unique),
+        "offline/long question": lambda: offline(unique, question=long_question),
+        "offline/nested markers": lambda: offline(reply=nested),
     }
     if word:
         cases["offline/docx"] = lambda: offline(word)

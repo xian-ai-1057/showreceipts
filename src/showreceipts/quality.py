@@ -16,7 +16,8 @@ from .models import Citation, EntityFlag, EntityKind, Passage, QualityReport
 SUPPORT_THRESHOLD = 0.15
 NGRAM_SIZE = 3
 
-_SENTENCE_BREAK_RE = re.compile(r"(?<=[。！？])|\n+|(?<=[.!?])\s+|\Z")
+# 每句從非空白字元起算，英文句尾標點後沒有空白時留在句內。
+_SENTENCE_RE = re.compile(r"(?=\S)(?:[^\n。！？.!?]++|[.!?](?!\s))*+[。！？.!?]?")
 # 行首清單序號：「1. 」「1.」「2) 」「(1) 」「（1）」「3、」「- 」「* 」「+ 」；序號後緊接數字的不算（「3.8%」）。
 _ENUMERATOR_RE = re.compile(r"\s*(?:[(（]\d+[)）]\s*|\d+[.)](?!\d)\s*|\d+、|[-*+](?:\s+|$))")
 # 連續的單獨序號會併成一句（「2.\n3.\n4. 回饋」），檢查 Uncited Sentence 時整串去掉。
@@ -25,13 +26,14 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 # 「元」不算數量單位，單獨的「4,500」不是實體（Spec 104 的 Lead 裁決）；千分位要整串取，「1,500萬」不能只取「500萬」。
 # 不從數字中間開始比對，否則一長串數字會從每個位置重試，變成平方時間。
 _NUM_RE = re.compile(r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:億|萬|百萬|千|%|‰)")
-_DATE_RES = [
-    re.compile(r"民國\s*\d{1,3}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?"),
-    re.compile(r"\d{4}\s*年"),
-    re.compile(r"\d{4}-\d{1,2}-\d{1,2}"),
-    re.compile(r"\d{1,2}\s*月\s*\d{1,2}\s*日"),
-    re.compile(r"Q[1-4]\s?\d{4}|\d{4}\s?Q[1-4]"),
-]
+# 先找每種日期必有的字串，略過不可能命中的整段掃描。
+_DATE_RES = {
+    "民國": re.compile(r"民國\s*\d{1,3}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?"),
+    "年": re.compile(r"\d{4}\s*年"),
+    "-": re.compile(r"\d{4}-\d{1,2}-\d{1,2}"),
+    "月": re.compile(r"\d{1,2}\s*月\s*\d{1,2}\s*日"),
+    "Q": re.compile(r"Q[1-4]\s?\d{4}|\d{4}\s?Q[1-4]"),
+}
 ENTITY_REASON = "not found in any passage text"
 
 Span = tuple[int, int]
@@ -83,19 +85,18 @@ def _split_sentences(text: str, marker_spans: Sequence[Span]) -> list[Span]:
     """
     marker_end = dict(marker_spans)
     sentences: list[Span] = []
-    pos = 0
     enumerator = None
-    for brk in _SENTENCE_BREAK_RE.finditer(text):
-        start, end = _strip(text, pos, brk.start())
-        pos = brk.end()
-        if start == end:
-            continue
+    for match in _SENTENCE_RE.finditer(text):
+        start, end = match.span()
+        while text[end - 1].isspace():
+            end -= 1
         if sentences and enumerator is None and start in marker_end:
             previous, last = sentences[-1]
             after = start
             while after in marker_end:
-                run_end = marker_end[after]
-                after = _strip(text, run_end, end)[0]
+                after = run_end = marker_end[after]
+                while after < end and text[after].isspace():
+                    after += 1
             if run_end == end or "\n" not in text[last:start]:
                 sentences[-1] = (previous, run_end)
                 start = after
@@ -111,14 +112,6 @@ def _split_sentences(text: str, marker_spans: Sequence[Span]) -> list[Span]:
     if enumerator is not None:
         sentences.append((enumerator, last_number))
     return sentences
-
-
-def _strip(text: str, start: int, end: int) -> Span:
-    while start < end and text[start].isspace():
-        start += 1
-    while end > start and text[end - 1].isspace():
-        end -= 1
-    return start, end
 
 
 def _sentence_analyzer(citations: Sequence[Citation]):
@@ -172,11 +165,10 @@ def _entities(text: str) -> list[tuple[str, EntityKind]]:
     DATE 的各式樣互相重疊時（「民國115年1月1日」含「1月1日」）取最左、最長的那個。
     """
     found = [(m[0], EntityKind.NUM) for m in _NUM_RE.finditer(text)] if any(c in text for c in "億萬千%‰") else []
-    if any(c in text for c in "年月-Q"):
-        dates = (m for pattern in _DATE_RES for m in pattern.finditer(text))
-        end = 0
-        for match in sorted(dates, key=lambda m: (m.start(), -m.end())):
-            if match.start() >= end:
-                found.append((match[0], EntityKind.DATE))
-                end = match.end()
+    dates = (m for key, pattern in _DATE_RES.items() if key in text for m in pattern.finditer(text))
+    end = 0
+    for match in sorted(dates, key=lambda m: (m.start(), -m.end())):
+        if match.start() >= end:
+            found.append((match[0], EntityKind.DATE))
+            end = match.end()
     return list(dict.fromkeys(found))

@@ -323,3 +323,14 @@ def test_quality_repeated_citation_of_long_passage_under_500ms() -> None:
     assert time.perf_counter() - start < 0.5
     assert result.answer == raw
     assert result.quality_report.sentence_supports[0].overlap_score == 0
+
+
+def test_quality_mixed_punctuation_newlines_and_whitespace_preserve_sentences() -> None:
+    raw = " \u3000甲1.25%[1]。\t乙!still here?\r\n[1]\n\n2. 下一行。\n [1] 本行。\t "
+    report = postprocess(raw, [FEE]).quality_report
+    assert [support.sentence for support in report.sentence_supports] == [
+        "甲1.25%[1]。",
+        "乙!still here?\r\n[1]",
+        "2. 下一行。",
+        "[1] 本行。",
+    ]

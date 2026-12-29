@@ -557,3 +557,14 @@ def test_split_docx_style_names_are_local_to_the_document() -> None:
     second = _zip(parts)
     assert [(p.locator, p.text) for p in split((first, "a.docx"))] == [("年費", "正卡")]
     assert [(p.locator, p.text) for p in split((second, "b.docx"))] == [("", "年費\n\n正卡")]
+
+
+def test_split_docx_unsupported_zip_version_raises_clear_error() -> None:
+    stream = io.BytesIO()
+    info = zipfile.ZipInfo("word/document.xml")
+    info.extract_version = 255
+    with zipfile.ZipFile(stream, "w") as package:
+        package.writestr(info, b"<document/>")
+
+    with pytest.raises(ValueError, match=r"unsupported\.docx is not a readable DOCX file"):
+        split((stream.getvalue(), "unsupported.docx"))

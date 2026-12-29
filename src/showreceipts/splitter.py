@@ -140,7 +140,7 @@ def _read_docx(data: bytes, filename: str) -> list[Section]:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as package:
             xml_size = sum(m.file_size for m in package.infolist() if m.filename.endswith((".xml", ".rels")))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise ValueError(f"{filename} is not a readable DOCX file: {exc}") from None
     if xml_size > _DOCX_MAX_XML_BYTES:
         raise ValueError(

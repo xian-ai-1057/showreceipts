@@ -113,3 +113,9 @@ def test_postprocess_many_overlapping_ranges_keep_order_and_flag_partial_group()
     assert [c.passage.id for c in cited.citations] == ["9999", "10000", "9998"]
     assert cited.fabricated_markers == ["[9999-10001]", "[10000-9999]"]
     assert cited.quality_report is not None
+
+
+def test_postprocess_dict_values_keep_insertion_order() -> None:
+    first, second = _passages("p1", "p2")
+    items = {"a": first, "b": second}
+    assert postprocess("[2] [1]", items.values()) == postprocess("[2] [1]", [first, second])

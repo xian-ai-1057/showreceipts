@@ -274,3 +274,15 @@ def test_markers_duplicate_ids_worked_example_point_to_first_occurrence(
     assert [(c.n, c.passage) for c in result.citations] == [(n, {"A": a, "B": b}[i]) for n, i in enumerate(cited, 1)]
     assert result.passages == [a, b]
     assert result.fabricated_markers == []
+
+
+def test_markers_nested_deletions_retain_discovery_order_and_exemptions() -> None:
+    raw = "價格 \t[[9]1]  乙 [[1-[8]2]3]。 `[[7]4]` [2]"
+    _check(raw, 2, 1, "價格 乙。 `[[7]4]` [1]", [2], ["[9]", "[8]", "[1]", "[1-2]", "[3]"])
+
+
+def test_markers_deeply_nested_deletions_under_500ms() -> None:
+    raw = "甲 " + "[" * 5000 + "[99]" + "1]" * 5000 + "。乙 [1]"
+    start = time.perf_counter()
+    _check(raw, 1, 1, "甲。乙 [1]", [1], ["[99]", "[1]"])
+    assert time.perf_counter() - start < 0.5

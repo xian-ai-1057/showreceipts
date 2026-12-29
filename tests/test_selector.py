@@ -123,3 +123,20 @@ def test_select_counts_locator_and_body_separately_without_crossing_the_boundary
     assert select("年費", [a, b], budget=2) == [b]
     c = Passage(id="c", source="s", locator="年", text="年費")
     assert select("年費", [a, c], budget=2) == [c]
+
+
+def test_select_long_question_keeps_repeated_terms_and_locator_scores_consistent() -> None:
+    passages = [
+        Passage(id="1", source="doc", locator="年費", text="正卡年費"),
+        Passage(id="2", source="doc", locator="年費", text="消費回饋"),
+        Passage(id="3", source="doc", locator="優惠", text="年費年費"),
+        Passage(id="4", source="doc", locator="優惠", text="其他資訊"),
+    ]
+    question = "正卡 年費 消費 回饋 正卡 年費"
+    padding = "".join(chr(0xAC00 + i) for i in range(1000))
+    for budget in (4, 8, 12):
+        assert select(f"{padding} {question}", passages, budget) == select(question, passages, budget)
+
+
+def test_select_question_without_terms_keeps_a_stable_order_under_budget() -> None:
+    assert select(" ？？！ ", [FEE, HOLIDAY, SWITCH], len(FEE.text)) == [FEE]

@@ -36,7 +36,9 @@ def select(question: str, passages: Sequence[Passage], budget: int = 12000) -> l
 
 
 def _bm25(question: str, passages: list[Passage]) -> list[float]:
-    terms = dict.fromkeys(_BIGRAM.findall(question.casefold()))
+    terms = {t: i for i, t in enumerate(dict.fromkeys(_BIGRAM.findall(question.casefold())))}
+    if not terms:
+        return [0.0] * len(passages)
     # 長問題一次統計全部詞頻。相同字元組成的 bigram 須計入重疊（aaa 有兩次 aa）。
     tokenize = len(terms) > 64 or any(len(t) == 2 and t[0] == t[1] for t in terms)
 
@@ -46,7 +48,7 @@ def _bm25(question: str, passages: list[Passage]) -> list[float]:
         text = text.casefold()
         if tokenize:
             tokens = _BIGRAM.findall(text)
-            return len(tokens), Counter(tokens)
+            return len(tokens), Counter(t for t in tokens if t in terms)
         words = _WORD.findall(text)
         length = sum(len(word) - 1 or 1 for word in words)
         return length, {t: words.count(t) if len(t) == 1 else text.count(t) for t in terms if t in text}
@@ -55,8 +57,9 @@ def _bm25(question: str, passages: list[Passage]) -> list[float]:
     def document(locator: str, text: str) -> tuple[int, dict[str, int]]:
         size, body = frequencies(text)
         extra, title = frequencies(locator)
-        # 保留查詢順序，避免改變浮點加總順序。
-        counts = {t: n for t in terms if (n := body.get(t, 0) + title.get(t, 0))}
+        # 長問題只走訪段落裡命中的詞，仍依查詢順序加總以維持浮點結果。
+        matches = sorted(body.keys() | title.keys(), key=terms.__getitem__) if tokenize else terms
+        counts = {t: n for t in matches if (n := body.get(t, 0) + title.get(t, 0))}
         return size + extra, counts
 
     docs = [document(p.locator, p.text) for p in passages]

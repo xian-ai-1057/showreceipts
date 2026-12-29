@@ -3,6 +3,7 @@
 表格測試釘住已知案例；這裡找表格沒想到的輸入：特殊字元、Markdown 結構、損壞的檔案。
 """
 
+import gc
 import io
 import re
 from pathlib import Path
@@ -136,3 +137,8 @@ def test_properties_split_corrupted_docx_raises_only_value_error(data: bytes) ->
 @given(st.binary(max_size=300), st.sampled_from(["doc.md", "doc.txt", "doc.pdf", "doc.docx"]))
 def test_properties_split_arbitrary_bytes_raises_only_value_error(data: bytes, filename: str) -> None:
     _split_or_value_error(data, filename)
+
+
+def teardown_module() -> None:
+    # 集中回收隨機測試留下的循環參照，避免在後續案例中清理整批文件物件。
+    gc.collect()
