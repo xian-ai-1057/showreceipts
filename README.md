@@ -1,17 +1,49 @@
 # showreceipts
 
-不綁定任何 RAG 框架的引用層，一次處理一輪問答。段落可以來自任何檢索系統，也可以直接從上傳的文件切出來。輸出的答案帶 inline `[n]` 引用，並附一份不呼叫模型的 Quality Report。
+**讓讀者從答案中的 `[1]` 找回原文、檔名和頁碼或章節。** showreceipts 是獨立的 Python 引用層，可接在任何 RAG 框架後面，也能直接讀取文件。每次處理一輪問答。
 
-- 小模型常寫的 `[1, 2]`、`[1-3]`、`[1–3]`、`[1～3]`、`[1、3]` 都會改寫成逐一的 `[1][2]`，再依答案中首次出現的順序從 1 重新連號。
-- 對不到任何段落、由模型編造的編號（Fabricated Marker）會從答案中刪掉，並另外列出。
-- fenced code、inline code、網址裡的方括號數字不會被處理。
-- Quality Report 標出三種可疑處：低支持度的句子、含數字卻沒標來源的句子，以及所有來源裡都找不到的數字與日期。它只回報，不會攔下答案（見〈[Quality Report 只是字面訊號](#quality-report-只是字面訊號)〉）。
+| 你手上有什麼 | Python 流程 | 何時需要模型 |
+|---|---|---|
+| Markdown、純文字、PDF 或 DOCX | `split` → `select` → `answer` | 產生答案時 |
+| 已排好序的檢索結果 | 轉成 `Passage` → `select` → `answer` | 產生答案時 |
+| 現成答案和當時提供的段落 | `postprocess` | 全程可離線 |
 
-> 原名 Tag RAG。Tier 2 的本地 RAG demo（Streamlit + Chroma + LangChain）以 git tag `tier2-final` 保存。v1 依 [issue #9](https://github.com/xian-ai-1057/showreceipts/issues/9) 重寫。
+[安裝與模型設定](#安裝) · [使用範例](#三條使用路徑) · [CLI](#cli) · [HTTP API](#demo-的-http-端點) · [離線效能](#離線效能比較)
+
+## 快速開始
+
+準備 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)。以下範例在 Bash 或 zsh 執行，首次安裝需要網路。它會讀取專案附的 [Lumen 卡說明](data/lumen.md)，處理一段已經寫好的答案。全程不需要 API 金鑰或模型服務。
+
+```bash
+git clone https://github.com/xian-ai-1057/showreceipts.git
+cd showreceipts
+uv run --locked --no-dev python - <<'PYTHON'
+from showreceipts import postprocess, split
+
+passages = split("data/lumen.md")
+result = postprocess("一般消費享 0.3% 回饋 [11, 99]。正卡年費 NT$4,500 [4]。", passages)
+print(result.answer)
+for c in result.citations:
+    print(f"[{c.n}] {c.passage.source} / {c.passage.locator}")
+print(result.fabricated_markers)
+PYTHON
+```
+
+```text
+一般消費享 0.3% 回饋 [1]。正卡年費 NT$4,500 [2]。
+[1] lumen.md / 四、保費與一般消費 > 一般消費 0.3%
+[2] lumen.md / 二、年費辦法
+['[11, 99]']
+```
+
+第 11 段最先被引用，顯示為 `[1]`。第 4 段接著出現，顯示為 `[2]`。文件沒有第 99 段，所以答案只保留有效引用，`fabricated_markers` 則記下含有無效編號的原始群組 `[11, 99]`。
+
+- `[1, 2]`、`[1-3]`、`[1–3]`、`[1～3]`、`[1、3]` 等寫法會展開成個別引用。行內程式碼、圍欄程式碼區塊和網址中的方括號數字保留原樣。
+- [Quality Report](#quality-report-只是字面訊號) 會標出與來源字面重疊率低的句子、缺少引用的數字句，以及所有來源都找不到的數字和日期。它不呼叫模型，結果供人工覆核。
 
 ## 架構
 
-對外只有三個操作。Python API、CLI 和 demo 的 HTTP 端點一一對應，輸入輸出用同一套 JSON，也就是 `showreceipts.models` 的資料模型。
+`split`、`answer`、`postprocess` 在 Python、CLI 和 demo HTTP API 都有對應入口，共用 `showreceipts.models` 定義的資料模型。Python 另提供 `select`，可在呼叫 `answer` 前自行控制選段。
 
 ```mermaid
 flowchart TB
@@ -56,28 +88,34 @@ flowchart TB
 
 ## 安裝
 
-需要 Python 3.11+。建議用 [uv](https://docs.astral.sh/uv/)：
+依照[快速開始](#快速開始)下載專案後，在專案根目錄選擇安裝方式。核心套件只依賴 Pydantic v2，讀取 Markdown 和純文字不需額外套件。
 
 ```bash
-git clone https://github.com/xian-ai-1057/showreceipts.git
-cd showreceipts
-uv sync --all-extras    # 核心 + 全部 extras + 開發工具（pytest、langchain-core…）
+uv sync --locked --no-dev                 # 只安裝核心
+uv sync --locked --no-dev --extra pdf     # 核心與 PDF 支援
+uv sync --locked --all-extras             # 所有格式、demo 和開發工具
 ```
 
-核心只依賴 Pydantic。其他依賴用 extras 按需安裝：
+需要多項功能時，可在同一條命令合併多個 `--extra`。
 
 | extra | 內容 | 用途 |
 |---|---|---|
-| `pdf` | `pypdf[crypto]` | `split` 讀 PDF（含 AES 加密、只限制列印與複製的 PDF） |
+| `pdf` | `pypdf[crypto]>=7.2.0` | 讀取文字型 PDF，包含僅限制列印與複製、開啟時免密碼的加密 PDF |
 | `docx` | `python-docx` | `split` 讀 DOCX |
 | `demo` | `fastapi`、`uvicorn` | demo 後端 |
 
+套件尚未發布到 PyPI。使用 pip 時，在專案根目錄執行 `python -m pip install -e ".[pdf,docx,demo]"`。缺少所需的 extra 時，`split` 會拋出 `ImportError`。
+
+### 更新 PDF 支援
+
+`pypdf` 低於 7.2.0 的版本讀取特定 PDF 時可能耗用過多記憶體，詳見 [GitHub 安全公告 GHSA-vxwm-8m4v-3m2w](https://github.com/advisories/GHSA-vxwm-8m4v-3m2w)。已安裝舊版的使用者，請先更新專案，再重新同步環境。
+
 ```bash
-uv sync --extra pdf --extra demo              # 只裝需要的 extra
-pip install -e ".[pdf,docx,demo]"             # 不用 uv 時
+uv sync --locked --all-extras
+uv run --locked --all-extras python -c "import pypdf; print(pypdf.__version__)"
 ```
 
-缺 extra 時，`split` 會拋出 `ImportError`，訊息裡附安裝指令，例如 `uv sync --extra pdf, or pip install 'showreceipts[pdf]'`。Markdown 與純文字不需要任何 extra。套件沒有發布到 PyPI。
+使用 pip 的環境可執行 `python -m pip install --upgrade -e ".[pdf]"`。更新後請重啟執行中的 demo 或應用程式。
 
 ### 設定模型端點
 
@@ -107,7 +145,7 @@ export NO_PROXY=localhost,127.0.0.1    # 或寫進 .env
 
 ## 三條使用路徑
 
-先啟動 demo；只需要 Ollama 這一個外部服務，不需要向量庫或 embedding 模型：
+Python 和 CLI 可直接使用。若要操作網頁 demo，請先依上節建立 `.env`，再啟動下方服務。預覽切段可離線使用，產生答案時才會呼叫設定的模型端點。
 
 ```bash
 uv run --env-file .env --all-extras uvicorn demo.app:create_app --factory
@@ -303,21 +341,34 @@ v1 只處理單輪問答。追問要由呼叫端自己改寫成完整問句再�
 ## 開發
 
 ```bash
-uv sync --all-extras
+uv sync --all-extras --locked
 uv run --all-extras ruff check && uv run --all-extras ruff format --check
 uv run --all-extras pytest -q     # 全部離線，模型一律用假 Generator；CI 跑同一組
 ```
+
+測試 demo 頁面需安裝 Node.js（CI 使用 22）。要檢查鎖定套件的已知漏洞，可執行 `uv audit --locked`，此步驟會連線查詢安全公告。
 
 需要真模型的測試標 `requires_ollama`，預設不執行，用 `-m requires_ollama` 才會跑。demo 前端除了 `[n]` 判定與 Python 的比對（`tests/test_demo_page.py`）之外，以手動 UAT 驗收，結果記在 [docs/uat-v1.md](docs/uat-v1.md)。給 Claude Code 的專案規則見 [CLAUDE.md](CLAUDE.md)。
 
 ### 離線效能比較
 
-在同一台機器上，用同一個 Python 環境比較兩份原始碼。下列指令將基準版匯出到新目錄，不切換分支。
+以下是 Python 3.12.14 上的單次測試紀錄。表中列出整條離線流程的耗時中位數，包含切段、選段、固定回覆、引用處理和品質檢查，不含模型推論。兩版的完整輸出 JSON 比對一致。
+
+| 案例 | [原版](https://github.com/xian-ai-1057/showreceipts/commit/d7b224d) | [優化版](https://github.com/xian-ai-1057/showreceipts/commit/3c061bf) | 加速倍率 |
+|---|---:|---:|---:|
+| Lumen 短問答 | 0.74 ms | 0.49 ms | 1.52× |
+| 純文字，693 段不同內文 | 113.77 ms | 50.34 ms | 2.26× |
+| Word，20 個標題、400 個段落 | 515.74 ms | 71.43 ms | 7.22× |
+| 壓力測試，25,000 段中引用 24,000 段 | 73.62 s | 0.50 s | 148.03× |
+
+一般案例測量 16 輪，大量引用測量 3 輪。倍率依未四捨五入的時間計算。一般問答可參考前三列，最後一列只反映大量引用的處理成本。
+
+下列指令把基準版匯出到新目錄，在同一個 Python 環境與目前工作目錄比較，無需切換分支。
 
 ```bash
 baseline=$(mktemp -d)
 git archive d7b224d src | tar -x -C "$baseline"
-PYTHONHASHSEED=0 uv run --all-extras python benchmarks/compare.py "$baseline" --docx
+PYTHONHASHSEED=0 uv run --locked --all-extras python benchmarks/compare.py "$baseline" --docx --rounds 16
 ```
 
 加上 `--quick` 可略過兩組大量引用壓力測試。完整比較在舊版上可能需要數分鐘。
@@ -331,6 +382,9 @@ PYTHONHASHSEED=0 uv run --all-extras python benchmarks/compare.py "$baseline" --
 
 ## 文件
 
+本專案原名 Tag RAG。先前的本地 RAG demo（Streamlit + Chroma + LangChain）保存在 `tier2-final` 標籤，v1 依 [issue #9](https://github.com/xian-ai-1057/showreceipts/issues/9) 重寫。
+
+- [SECURITY.md](SECURITY.md) 提供私下回報安全問題的方式。
 - [GLOSSARY.md](GLOSSARY.md)：術語
 - [docs/adr/](docs/adr/)：架構決策（0001 引用層定位、0002 重寫、0003 文件切段）
 - [docs/uat-v1.md](docs/uat-v1.md)：v1 UAT 紀錄
